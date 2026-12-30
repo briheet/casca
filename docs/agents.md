@@ -38,6 +38,12 @@ mechanisms plugins use: requests, events, traces and nodes. No parallel channel.
 An agent publishes a root node `self` with `agent@1` (`ask` act, `card` read, `status` read).
 Without it, it cannot be asked.
 
+The card (`agent.card`) says only what the agent is for: `role` and example `asks`. Everything
+else about it defers to the manifests: what it owns and may call is the core's manifest
+(`owns`, `grants`), and its knowledge index, profile and allowed methods are in its plugin's
+`plugin.json` (`knowledge`, `agent.prompt`, `agent.methods`; [plugins.md](plugins.md)). The card
+does not repeat them, so they cannot disagree.
+
 ## 2. Routing (decided: by the core, by plain lookup)
 
 - `agent.ask {to: "agent.tmux"}`: the connected agent with that name.

@@ -156,6 +156,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "casca-ghostty"
+version = "0.1.0"
+dependencies = [
+ "casca-client",
+ "casca-core",
+ "casca-plugin",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "casca-plugin"
 version = "0.1.0"
 dependencies = [
@@ -187,6 +200,38 @@ dependencies = [
  "casca-core",
  "casca-proto",
  "clap",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "casca-shell"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "casca-client",
+ "casca-core",
+ "casca-plugin",
+ "casca-proto",
+ "clap",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
+name = "casca-tmux"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "casca-client",
+ "casca-core",
+ "casca-plugin",
+ "casca-proto",
+ "clap",
+ "fastrand",
  "serde_json",
  "tempfile",
  "tokio",

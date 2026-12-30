@@ -1,19 +1,25 @@
 #!/usr/bin/env bash
 # Live smoke test: runs the real binary against a throwaway home directory.
-# Usage: smoke.sh <casca binary> <demo plugin binary> <example agent binary> [home]. Exits
-# non-zero on the first failed
-# expectation. Never uses ~/.casca: every command gets an explicit --home.
+# Usage: smoke.sh <casca binary> <demo plugin binary> <example agent binary> <ghostty plugin binary>
+# <shell plugin binary> [home]. Exits non-zero on the first failed expectation. Never uses ~/.casca:
+# every command gets an explicit --home. The Ghostty plugin runs with --fake: the smoke test never
+# touches Ghostty. The shell plugin gets report lines written by this script, never a real shell.
 set -euo pipefail
 
 bin=$1
 demo=$2
 agent=$3
-home=${4:-$(mktemp -d)/casca-home}
+ghostty=$4
+shell=$5
+home=${6:-$(mktemp -d)/casca-home}
 unset CASCA_HOME
 rm -rf "$home"
 daemon_pid=
 plugin_pid=
 agent_pid=
+ghostty_pid=
+shell_pid=
+standin_pid=
 
 casca() { "$bin" --home "$home" "$@"; }
 fail() { echo "FAIL: $*" >&2; exit 1; }
@@ -26,6 +32,9 @@ mode() { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1"; }
 cleanup() {
     if [ -n "$plugin_pid" ]; then kill "$plugin_pid" 2>/dev/null || true; fi
     if [ -n "$agent_pid" ]; then kill "$agent_pid" 2>/dev/null || true; fi
+    if [ -n "$ghostty_pid" ]; then kill "$ghostty_pid" 2>/dev/null || true; fi
+    if [ -n "$shell_pid" ]; then kill "$shell_pid" 2>/dev/null || true; fi
+    if [ -n "$standin_pid" ]; then kill "$standin_pid" 2>/dev/null || true; fi
     if [ -n "$daemon_pid" ]; then kill -9 "$daemon_pid" 2>/dev/null || true; fi
 }
 trap cleanup EXIT
@@ -173,6 +182,36 @@ expect "tasks lists the done ones" "$tasks" '^task/[0-9]+ done agent\.example fo
 kill "$agent_pid"
 wait "$agent_pid" 2>/dev/null || true
 agent_pid=
+
+# The Ghostty plugin on its in-memory Ghostty: tree, mount keys, open, input, refusals, close.
+"$ghostty" --fake "$home/casca.sock" &
+ghostty_pid=$!
+for _ in $(seq 100); do
+    casca tree | grep -q 'ghostty/app' && break
+    sleep 0.05
+done
+tree=$(casca tree)
+expect "ghostty publishes the app" "$tree" '^ghostty/app app "Ghostty 1\.4\.0" \[terminal@1\]$'
+expect "ghostty publishes windows and tabs" "$tree" '^    ghostty/tab-1 tab "zsh" \[gui@1\]$'
+expect "ghostty terminals are mounts keyed by tty" "$tree" '^      ghostty/00000000-0000-0000-0000-000000000001 terminal "zsh" \[gui@1 terminal@1\] mount tty:/dev/fake1$'
+opened=$(casca call terminal.open '{"node":"ghostty/tab-group-1","place":"tab"}')
+expect "ghostty opens a tab" "$opened" '"node": "ghostty/00000000-0000-0000-0000-000000000002"'
+new='ghostty/00000000-0000-0000-0000-000000000002'
+casca call terminal.send_text "{\"node\":\"$new\",\"text\":\"ls\"}" >/dev/null
+casca call terminal.send_keys "{\"node\":\"$new\",\"keys\":[\"enter\"]}" >/dev/null
+echo "ok: ghostty takes text and keys on the new terminal"
+nooutput=$(casca call terminal.output "{\"node\":\"$new\"}" 2>&1) && fail "ghostty served terminal.output"
+expect "ghostty does not offer screen content" "$nooutput" 'does not support terminal\.output'
+casca call gui.close "{\"node\":\"$new\"}" >/dev/null
+for _ in $(seq 100); do
+    casca tree | grep -q "$new" || break
+    sleep 0.05
+done
+if casca tree | grep -q "$new"; then fail "a closed ghostty terminal stayed in the tree"; fi
+echo "ok: a closed ghostty terminal leaves the tree"
+kill "$ghostty_pid"
+wait "$ghostty_pid" 2>/dev/null || true
+ghostty_pid=
 kill "$plugin_pid"
 wait "$plugin_pid" 2>/dev/null || true
 plugin_pid=
@@ -183,6 +222,56 @@ done
 # What is left are the tasks the core keeps.
 if casca tree | grep -q '^ *demo/'; then fail "the demo plugin's nodes stayed: $(casca tree)"; fi
 echo "ok: a plugin's nodes go with it"
+
+# The shell plugin, fed report lines as a shell hook writes them. A `sleep` stands in for the
+# shell: the plugin checks that the pid still runs a program of the reported shell's name.
+"$shell" --home "$home" &
+shell_pid=$!
+for _ in $(seq 100); do
+    [ -d "$home/shell" ] && break
+    sleep 0.05
+done
+[ -d "$home/shell" ] || fail "the shell plugin did not create its spool"
+echo "ok: the shell plugin creates its spool once joined"
+sleep 60 &
+standin_pid=$!
+s=$standin_pid
+line() { echo "{\"v\":1,\"shell\":\"sleep\",\"pid\":$s,\"tty\":\"/dev/smoke1\",$1}"; }
+{
+    line '"event":"start","command":"make test","directory":"/work","at_ms":1000'
+    line '"event":"end","exit":2,"duration_ms":1500,"at_ms":2500'
+    line '"event":"start","command":"ls","directory":"/work","at_ms":3000'
+    line '"event":"end","exit":0,"duration_ms":4,"at_ms":3004'
+} >>"$home/shell/$s.jsonl"
+for _ in $(seq 100); do
+    casca tree | grep -q "shell/session-$s" && break
+    sleep 0.05
+done
+expect "a shell session is a node attached by its tty" "$(casca tree)" "^shell/session-$s shell \"sleep in /work: ls \(ok\)\" \[terminal@1\]$"
+listed=$(casca call terminal.commands "{\"node\":\"shell/session-$s\"}")
+expect "commands lists newest first" "$(tr -d ' \n' <<<"$listed")" '"command":"ls".*"command":"maketest"'
+failed=$(casca call terminal.commands "{\"node\":\"shell/session-$s\",\"failed\":true}")
+expect "commands filters failed ones" "$failed" '"exit_code": 2'
+if grep -q '"command": "ls"' <<<"$failed"; then fail "failed filter kept a successful command"; fi
+expect "a finished command is an event" "$(casca call event.query '{"filter":{"kind_prefix":"shell."}}')" "shell/session-$s: exit 2 in 1500 ms: make test"
+if casca problems | grep -q 'make test'; then fail "a failed command became a problem"; fi
+echo "ok: a failed command is not a problem"
+nooutput=$(casca call terminal.output "{\"node\":\"shell/session-$s\"}" 2>&1) && fail "the shell plugin served terminal.output"
+expect "the shell plugin does not offer output" "$nooutput" 'does not support terminal\.output'
+kill "$standin_pid"
+wait "$standin_pid" 2>/dev/null || true
+standin_pid=
+for _ in $(seq 100); do
+    casca tree | grep -q "shell/session-$s" || break
+    sleep 0.05
+done
+if casca tree | grep -q "shell/session-$s"; then fail "the session stayed after its shell exited"; fi
+echo "ok: a session goes when its shell exits"
+kill "$shell_pid"
+wait "$shell_pid" 2>/dev/null || true
+shell_pid=
+[ ! -e "$home/shell" ] || fail "the spool stayed after the shell plugin stopped"
+echo "ok: the spool goes with the shell plugin"
 
 stop_daemon INT
 chmod 755 "$home"

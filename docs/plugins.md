@@ -1,9 +1,11 @@
 # Plugins: joining the ecosystem
 
-Date: 2026-12-30. Status: the shared node tree, typed interfaces on nodes, routing in the core
-and the plugin kit (`crates/plugin`) are built and tested with in-memory plugins. No plugin for
-a real app exists yet. The agent side of the protocol is a proposal in [agents.md](agents.md),
-not built. Package loading and sandboxing are designed here but not built.
+Date: 2026-12-30. Status: the shared node tree, typed interfaces on nodes, routing in the core,
+the plugin kit (`crates/plugin`) and three plugins are built and tested: Ghostty
+(`plugins/ghostty`), tmux (`plugins/tmux`) and the shell (`plugins/shell`, Nushell). The agent
+side of the protocol ([agents.md](agents.md)) is built in the core and the kit. Package loading
+and sandboxing are designed here but not built: plugins are started by hand (`just
+ghostty-plugin`, `just tmux-plugin`, `just shell-plugin`).
 
 ## The model: participants
 
@@ -91,14 +93,21 @@ Standard interfaces, defined in `casca-proto` (`methods::gui`, `methods::termina
 | Interface | Methods (effect) |
 |---|---|
 | `gui@1` | `focus` (act), `invoke {action}` (act; an app-defined action), `close` (act) |
-| `terminal@1` | `open {place, directory?, command?}` (act), `send_text {text}` (act; a paste), `send_keys {keys}` (act), `commands {limit?}` (read), `output {command?, start, max_bytes?}` (read), `search {text, limit?}` (read) |
+| `terminal@1` | `open {place, directory?, command?}` (act), `send_text {text}` (act; a paste), `send_keys {keys}` (act), `commands {limit?, failed?, since_ms?}` (read), `output {command?, start, max_bytes?}` (read), `search {text, limit?}` (read) |
+
+**Key names** for `send_keys` are `<modifier>-...-<key>`: modifiers `ctrl`, `alt`, `shift`,
+`cmd`; keys such as `enter`, `tab`, `escape`, `up`, `f5`, a letter or digit, and `minus` for
+`-`. For example `["enter"]`, `["ctrl-c"]`, `["cmd-shift-t"]`. Each name is a node-name
+(`[A-Za-z0-9._-]`), so `ctrl+c` is invalid. A plugin refuses keys its app cannot send.
 
 Listing a subtree and watching for changes are not plugin methods: the core keeps the merged
 tree and answers `node.tree`, and logs every change as a `node.changed` event, which callers
 watch with `event.subscribe` (kind prefix `node.`).
 
 `terminal@1` never returns raw screen content unasked. `commands` lists command blocks
-(command, directory, exit code, duration, output size), as shell integration reports them;
+(command, directory, exit code, duration, output size, start time), newest first, as shell
+integration reports them; `failed: true` keeps non-zero exits, `since_ms` those started at or
+after a Unix time in milliseconds;
 `output` reads a bounded range of one command's output (4096 bytes by default, 65536 at most);
 `search` returns at most 50 matching lines.
 
@@ -117,14 +126,21 @@ a key both can compute; a participant whose tree belongs there sets `attach` on 
 same key. For a terminal the key is its tty: `tty:/dev/ttys003`. The core joins them:
 
 ```
-ghostty/w1 window "~ — zsh" [gui@1]
-  ghostty/t1 terminal "tmux" [gui@1 terminal@1] mount tty:/dev/ttys003
-    tmux/s0 session "main" [] (root, attach tty:/dev/ttys003)
-      tmux/p0 pane "nu" [terminal@1] mount tty:/dev/ttys005
-        shell/ttys005 shell "~/code" [terminal@1] (root, attach tty:/dev/ttys005)
+demo/w1 window "Demo" []
+  demo/t1 terminal "demo shell" [terminal@1] mount tty:/dev/ttys005
+    tmux/c-dev-ttys005 client "tmux client /dev/ttys005" []
+      tmux/s0 session "chain" []
+        tmux/w0 window "0: tmux" [gui@1]
+          tmux/p0 pane "nu /tmp/c1/nuhome" [gui@1 terminal@1] mount tty:/dev/ttys004
+            shell/session-52835 shell "nu in /tmp/c1/nuhome" [terminal@1]
+agent.tmux/self agent "scripted example agent" [agent@1 x-example@1]
 ```
 
-(Illustrative; `casca tree` prints the same lines without the notes in parentheses.) No
+That is `casca tree` from `just chain` (scripts/chain.sh; its long temp directory shortened to
+`/tmp/c1` here): a private tmux server with one client and a pane running Nushell with the
+hook, the tmux and shell plugins, and the demo plugin standing in for Ghostty with its terminal
+mounting the tmux client's tty. The tmux client root attaches `tty:/dev/ttys005`, the shell
+session root attaches `tty:/dev/ttys004`. No
 participant needs to know which participant is above or below it. With tmux in between, Ghostty sees
 one tmux client per window, so the panes are the useful `terminal` nodes. A root whose key is
 not mounted anywhere is listed at the top.
@@ -172,12 +188,27 @@ pub trait Plugin: Send + Sync + 'static {
 pub trait Gui: Send + Sync { focus, invoke, close }           // each defaults to "not supported"
 pub trait Terminal: Send + Sync { open, send_text, send_keys, commands, output, search }
 
+// commands(node, params: &CommandsParams, limit): `limit` is params.limit capped at 50
+
 impl<P: Plugin> Runner<P> {
     pub fn new(plugin: Arc<P>) -> Self;
-    pub fn changes(&self) -> Changes;                          // changes.notify(): republish
+    pub fn changes(&self) -> Changes;
+    pub fn emitter(&self) -> Emitter;
     pub async fn run(self, socket: &Path, id: Name, version: &str) -> Result<(), Error>;
 }
+impl Changes {
+    pub fn notify(&self);                 // republish soon; does not wait
+    pub async fn publish(&self) -> bool;  // republish; returns once the core has the new tree
+}                                         // (false: the runner stopped)
+impl Emitter {                            // event.emit over the runner's own connection
+    pub async fn emit(&self, params: &EmitParams) -> Result<EmitResult, Error>;
+}
 ```
+
+Use `publish().await` before answering a call that created a node (`terminal.open`), so the
+caller can address the node at once. A plugin whose app cannot be reached emits
+`<plugin id>.unavailable` with a summary; the core records it as problem `plugin.unavailable`
+in `casca problems` ([protocol.md](protocol.md)).
 
 Handlers get the node's local id. The kit checks the id belongs to this plugin, decodes the
 params, caps `commands`, `search` and `output`, and runs calls concurrently. Implement only
@@ -211,7 +242,8 @@ Try it: `just dev-daemon`, then `just demo-plugin`, then `just tree` and
 
 A plugin package is a directory: the manifest `plugin.json`, the binary, a knowledge index
 (a small compressed index of the app's documentation, loaded into the app agent's context
-every turn; [research.md](research.md) section 13.1), and an agent profile.
+every turn; [research.md](research.md) section 13.1), and an agent profile
+(`agent/profile.md`).
 
 ```json
 {
@@ -224,13 +256,25 @@ every turn; [research.md](research.md) section 13.1), and an agent profile.
   "mounts": ["tty"],
   "permissions": ["app:com.mitchellh.ghostty"],
   "knowledge": "knowledge/index.md",
-  "agent": {"prompt": "agent/prompt.md", "methods": ["gui.*", "terminal.*", "x-ghostty.*"]}
+  "agent": {"prompt": "agent/profile.md", "methods": ["gui.*", "terminal.*", "x-ghostty.*"]}
 }
 ```
 
 `id` is the `hello` name and the prefix of every node id. `versions` is the range of app
 versions the plugin was tested with. `permissions` are what the sandbox will grant.
 `agent.methods` are the only methods the plugin's agent may call on other participants.
+`plugin.json` is not read by the core yet. What the core reads are the manifests in
+`<home>/manifests/` ([agents.md](agents.md)); each plugin ships its own in `manifests/`. The
+agent card (`agent.card`) carries only the role and example asks and defers to these files for
+the rest.
+
+## Enabling the shell hook
+
+The shell plugin learns what ran from a hook in the shell. For Nushell it is one line in
+`config.nu`, `use /path/to/casca/plugins/shell/hooks/casca.nu`, removed by deleting that line.
+It adds to existing hooks, does nothing while casca is not running, and skips commands typed
+with a leading space. Details, the measured cost and the report format for other shells:
+[plugins/shell/README.md](../plugins/shell/README.md).
 
 ## The plugin's agent
 
@@ -258,9 +302,10 @@ Recorded now, enforced later; the seams exist.
 
 ## Not built yet
 
-- The Ghostty, tmux and shell plugins.
 - Loading and launching packages; reading `plugin.json`.
-- The agent side of the protocol and the agent runtime ([agents.md](agents.md), a proposal).
+- Model-backed plugin agents with their knowledge index loaded. A knowledge pack and profile
+  exist for Ghostty only; `plugins/tmux` and `plugins/shell` have none yet.
+- Hooks for zsh, bash and fish (the report format is ready for them).
 - Approval rules, effect enforcement, the sandbox.
 - An OS accessibility fallback that provides `gui@1` for apps without a plugin (plugins then
   only enrich); WebAssembly plugins; a registry.

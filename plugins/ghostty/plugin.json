@@ -1,0 +1,12 @@
+{
+  "id": "ghostty",
+  "version": "0.1.0",
+  "app": {"name": "Ghostty", "bundle": "com.mitchellh.ghostty", "versions": ">=1.4, <1.5"},
+  "binary": "bin/casca-ghostty",
+  "interfaces": [{"name": "gui", "version": 1}, {"name": "terminal", "version": 1}],
+  "mounts": ["tty"],
+  "permissions": ["app:com.mitchellh.ghostty", "macos:automation:com.mitchellh.ghostty", "exec:/usr/bin/osascript"],
+  "knowledge": "knowledge/index.md",
+  "agent": {"name": "agent.ghostty", "prompt": "agent/profile.md", "card": "agent/card.json",
+            "methods": ["gui.*", "terminal.*"]}
+}

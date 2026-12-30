@@ -1,0 +1,24 @@
+[package]
+name = "casca-ghostty"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "casca-ghostty"
+path = "src/main.rs"
+
+[dependencies]
+casca-plugin.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# `process` for the helper that talks to Ghostty.
+tokio = { workspace = true, features = ["process"] }
+
+[dev-dependencies]
+casca-client.workspace = true
+casca-core.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

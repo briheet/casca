@@ -153,6 +153,20 @@ impl EventService {
         })
     }
 
+    /// The plugin id, if `kind` is `<id>.unavailable` from a plugin whose
+    /// `hello` name is `<id>` or starts with `<id>.`: what it depends on
+    /// (an app, a server) cannot be reached.
+    fn unavailable(&self, caller: &Caller, kind: &str) -> Option<String> {
+        let info = self.registry.info(caller.id)?;
+        let id = kind.strip_suffix(".unavailable")?;
+        let name = info.name.as_str();
+        let own = name == id
+            || name
+                .strip_prefix(id)
+                .is_some_and(|rest| rest.starts_with('.'));
+        (info.kind == casca_proto::ClientKind::Plugin && own).then(|| id.to_string())
+    }
+
     async fn emit(&self, caller: &Caller, params: Option<Value>) -> Result<EmitResult, RpcError> {
         let p = Emit::decode(params)?;
         if CORE_KINDS.iter().any(|k| p.kind.starts_with(k)) {
@@ -163,6 +177,7 @@ impl EventService {
             )));
         }
         let (actor, standing) = self.registry.caller(caller.id);
+        let unavailable = self.unavailable(caller, p.kind.as_str());
         let problem =
             (standing == Standing::Runtime && p.kind == runtime::FAILED_EVENT).then(|| {
                 let agent = p
@@ -174,6 +189,11 @@ impl EventService {
                     .map_or_else(|| "unknown".to_string(), String::from);
                 Problem::new(ProblemKind::AgentFailed, agent, p.summary.clone())
             });
+        let problem = problem.or_else(|| {
+            unavailable.map(|plugin| {
+                Problem::new(ProblemKind::PluginUnavailable, plugin, p.summary.clone())
+            })
+        });
         let new = NewEvent {
             actor,
             problem,

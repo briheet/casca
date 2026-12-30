@@ -107,7 +107,9 @@ pub struct SendTextParams {
     pub text: String,
 }
 
-/// Key events, for example `enter`, `ctrl+c`.
+/// Key events as `<modifier>-...-<key>` names: modifiers `ctrl`, `alt`,
+/// `shift`, `cmd`; keys such as `enter`, `tab`, `up`, `f5`, a letter, or
+/// `minus` for `-`. For example `enter`, `ctrl-c`, `cmd-shift-t`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SendKeysParams {
     pub node: NodeId,
@@ -120,6 +122,12 @@ pub struct CommandsParams {
     /// Newest first; at most [`MAX_ENTRIES`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub limit: Option<usize>,
+    /// Only commands that finished with a non-zero exit code.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub failed: bool,
+    /// Only commands started at or after this time (Unix milliseconds).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub since_ms: Option<u64>,
 }
 
 /// One command block, as the shell reports it.
@@ -133,6 +141,9 @@ pub struct Command {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub duration_ms: Option<u64>,
     pub output_bytes: u64,
+    /// When it started (Unix milliseconds), if known.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub started_ms: Option<u64>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

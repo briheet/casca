@@ -1,0 +1,1 @@
+{"name": "agent.shell", "kind": "agent", "role": "knows what ran in each shell: commands, directories, exit codes, durations", "owns": ["shell"]}

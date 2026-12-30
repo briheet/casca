@@ -1,0 +1,14 @@
+{
+  "role": "knows Ghostty 1.4 windows, tabs and terminals: opens, focuses, arranges and closes them, sends input with approval, hands content questions to the participant inside",
+  "asks": [
+    "open a new Ghostty tab in ~/code running nu",
+    "split this terminal to the right and run htop there",
+    "which Ghostty windows and tabs are open, and what runs in each?",
+    "focus the Ghostty terminal whose directory is ~/code/casca",
+    "close the terminals you opened for task/12",
+    "rename the current tab to 'build'",
+    "make the font bigger in this terminal",
+    "why is the working directory of ghostty/<id> empty?",
+    "what does the Ghostty action resize_split take?"
+  ]
+}

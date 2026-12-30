@@ -79,6 +79,21 @@ tree *args: _shell
 demo-plugin: _shell
     cargo run --locked --quiet -p casca-plugin --example demo -- "${CASCA_DEV_HOME:-target/dev-home}/casca.sock"
 
+# Run the Ghostty plugin against the dev daemon and the real Ghostty (macOS
+# asks once to allow automation of Ghostty); `--fake` serves an in-memory Ghostty
+ghostty-plugin *args: _shell
+    cargo run --locked --quiet -p casca-ghostty -- {{args}} "${CASCA_DEV_HOME:-target/dev-home}/casca.sock"
+
+# Run the tmux plugin against the dev daemon. Without `-L <name>` it serves your
+# default tmux server (it can type into its panes); e.g. `just tmux-plugin -L scratch`
+tmux-plugin *args: _shell
+    cargo run --locked --quiet -p casca-tmux -- --home "${CASCA_DEV_HOME:-target/dev-home}" {{args}}
+
+# Run the shell plugin against the dev daemon; shells whose config loads
+# plugins/shell/hooks/casca.nu with CASCA_HOME set to the dev home report to it
+shell-plugin: _shell
+    cargo run --locked --quiet -p casca-shell -- --home "${CASCA_DEV_HOME:-target/dev-home}"
+
 # Run the scripted example agent against the dev daemon; it needs a
 # manifest `agent.example` in $CASCA_DEV_HOME/manifests (see `dev-agent-manifest`)
 example-agent: _shell
@@ -128,5 +143,13 @@ doctor: _shell
 # Live test of the real binary in a throwaway home directory (never ~/.casca);
 # an argument names the home to use, e.g. `just smoke /tmp/x/home`
 smoke *home: _shell
-    cargo build --locked --bin casca --example demo --example agent
-    scripts/smoke.sh target/debug/casca target/debug/examples/demo target/debug/examples/agent {{home}}
+    cargo build --locked --bin casca --bin casca-ghostty --bin casca-shell --example demo --example agent
+    scripts/smoke.sh target/debug/casca target/debug/examples/demo target/debug/examples/agent target/debug/casca-ghostty target/debug/casca-shell {{home}}
+
+# The real chain on real programs, never the person's: a private tmux server
+# (own -L name, -f /dev/null) with a pane running the flake's nu and the hook,
+# the tmux and shell plugins, the demo plugin as the terminal and the example
+# agent as agent.tmux; an argument names the dir to use
+chain *dir: _shell
+    cargo build --locked --bin casca --bin casca-tmux --bin casca-shell --example demo --example agent
+    scripts/chain.sh target/debug/casca target/debug/casca-tmux target/debug/casca-shell target/debug/examples/demo target/debug/examples/agent {{dir}}

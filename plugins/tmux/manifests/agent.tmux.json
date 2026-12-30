@@ -1,0 +1,1 @@
+{"name": "agent.tmux", "kind": "agent", "role": "knows tmux sessions, windows and panes", "owns": ["tmux"]}

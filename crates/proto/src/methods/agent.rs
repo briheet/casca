@@ -159,6 +159,8 @@ pub struct AgentsResult {
     pub agents: Vec<AgentInfo>,
 }
 
+/// What the agent is for. Ownership, grants, knowledge and allowed methods
+/// are not here: they are the manifests' (docs/agents.md, section 1).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CardResult {
     pub role: String,

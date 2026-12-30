@@ -1,0 +1,11 @@
+{
+  "id": "tmux",
+  "version": "0.1.0",
+  "app": {"name": "tmux", "binary": "tmux", "versions": ">=3.8, <3.9"},
+  "binary": "bin/casca-tmux",
+  "interfaces": [{"name": "gui", "version": 1}, {"name": "terminal", "version": 1}],
+  "mounts": ["tty"],
+  "permissions": ["exec:tmux", "socket:tmux"],
+  "knowledge": "knowledge/index.md",
+  "agent": {"name": "agent.tmux", "prompt": "agent/profile.md", "methods": ["gui.*", "terminal.*"]}
+}

@@ -194,7 +194,9 @@ tree with `node.publish`. Its plugin id is its `hello` name. docs/plugins.md has
   control characters; `attach` is allowed on roots only.
 - A global node id is `<plugin>/<local id>`. A node with `mount: K` has as further children
   every root, of any plugin, with `attach: K` (by client id, then publication order). A root
-  whose key no node mounts is listed at the top. Each node is listed once (no cycles).
+  whose key no node mounts is listed at the top. Each node is listed once (no cycles): a root attached under
+  several mounts appears under the first in tree order. To be shown under several mounts, a
+  plugin publishes one root per mount and hangs the shared subtree under one of them.
 - Only one connected client may publish a given plugin id (`-32005`). A plugin's nodes are
   removed when it disconnects; its pending calls fail as for any provider (`-32002`).
 - Every change of a plugin's tree, including its removal, is logged as a `node.changed`
@@ -203,14 +205,19 @@ tree with `node.publish`. Its plugin id is its `hello` name. docs/plugins.md has
   if a list was cut). Watch the tree with `event.subscribe` and kind prefix `node.`.
 - Standard interfaces: `gui@1` (`gui.focus`, `gui.invoke {action}`, `gui.close`) and
   `terminal@1` (`terminal.open {place?, directory?, command?}` -> `{node}`,
-  `terminal.send_text {text}`, `terminal.send_keys {keys}`, `terminal.commands {limit?}`,
+  `terminal.send_text {text}`, `terminal.send_keys {keys}`, `terminal.commands {limit?, failed?, since_ms?}`,
   `terminal.output {command?, start?, max_bytes?}`, `terminal.search {text, limit?}`); every
   call carries `node`. Their types are in `casca-proto` (`methods::gui`, `methods::terminal`).
   Also standard: `agent@1`, `task@1`, `runtime@1`. For a standard interface the effect of each
   method is fixed by `casca_proto::methods::STANDARD`; a node that declares another version,
   an unknown method or another effect for one is refused by `node.publish` (`-32602`).
+  `commands` entries carry `started_ms?` (Unix ms); `failed` keeps non-zero exits, `since_ms`
+  those started at or after it. `send_keys` key names are `<modifier>-...-<key>` (`enter`,
+  `ctrl-c`, `cmd-shift-t`, `minus` for `-`; modifiers `ctrl`, `alt`, `shift`, `cmd`).
   `commands` and `search` return at most 50 entries; `output` 4096 bytes by default and 65536
-  at most (enforced by the plugin kit, not the core).
+  at most (enforced by the plugin kit, not the core). The kit's `Changes::publish().await`
+  returns once `node.publish` of a tree with the change is answered; `Runner::emitter()` sends
+  `event.emit` on the plugin's own connection.
 
 ## Trace context (`_meta`)
 
@@ -315,6 +322,7 @@ Each is reported by the event in parentheses, which carries it in the same trans
 | `manifest.rejected` | a manifest file was not loaded (`manifest.rejected`) |
 | `participant.rejected` | a `hello` contradicted its manifest or repeated a connected one (`client.rejected`) |
 | `agent.failed` | the runtime reported an agent start failure, unasked exit or limit stop (`runtime.failed` from a runtime-manifest participant) |
+| `plugin.unavailable` | a plugin said what it depends on cannot be reached: `event.emit` of kind `<id>.unavailable` from a `plugin`-kind client whose `hello` name is `<id>` or starts with `<id>.`; subject `<id>`, the event's summary |
 
 ## Manifests and standing
 

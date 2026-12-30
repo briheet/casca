@@ -53,6 +53,9 @@ pub(crate) enum ProblemKind {
     /// The runtime reported an agent process that failed to start, exited
     /// unasked, or was stopped at a limit (`runtime.failed`).
     AgentFailed,
+    /// A plugin said what it depends on cannot be reached
+    /// (`<plugin>.unavailable`).
+    PluginUnavailable,
 }
 
 impl ProblemKind {
@@ -80,6 +83,7 @@ impl ProblemKind {
             ProblemKind::ManifestRejected => "manifest.rejected",
             ProblemKind::ParticipantRejected => "participant.rejected",
             ProblemKind::AgentFailed => "agent.failed",
+            ProblemKind::PluginUnavailable => "plugin.unavailable",
         }
     }
 }

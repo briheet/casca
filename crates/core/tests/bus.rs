@@ -1732,3 +1732,24 @@ mod plugins {
         .await
     }
 }
+
+#[tokio::test]
+async fn a_plugin_says_its_app_is_unavailable() {
+    let daemon = Daemon::start().await;
+    let (plugin, _plugin_in) = daemon
+        .client("tmux.status", ClientKind::Plugin, vec![])
+        .await;
+    let (other, _other_in) = daemon.client("ghostty", ClientKind::Plugin, vec![]).await;
+    let (cli, _cli_in) = daemon.client("casca", ClientKind::Cli, vec![]).await;
+    // Not its own id, and not from a plugin: plain events.
+    emit(&other, "tmux.unavailable", "not mine").await;
+    emit(&cli, "casca.unavailable", "a person").await;
+    assert!(problems(&cli).await.is_empty());
+    emit(&plugin, "tmux.unavailable", "tmux server not running").await;
+    let found = problem(&cli, "plugin.unavailable").await;
+    assert!(
+        found.summary.contains("tmux server not running"),
+        "{found:?}"
+    );
+    assert_eq!(problems(&cli).await.len(), 1);
+}

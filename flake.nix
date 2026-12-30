@@ -44,6 +44,11 @@
             pkgs.cargo-deny # `just deny` (DEP-3)
             pkgs.ripgrep # `just scan` (the reviewer's rg commands)
 
+            # The apps the plugin tests run for real, pinned here so the tests
+            # do not depend on what the person has installed.
+            pkgs.tmux # plugins/tmux tests, `just chain`
+            pkgs.nushell # plugins/shell tests, `just chain`
+
             # The agent tools casca will launch, pinned to the versions tested
             # together. Not used by the build.
             pkgs.nono # sandbox; nixpkgs has the tested 0.84.0

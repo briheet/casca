@@ -1,0 +1,1 @@
+{"name": "agent.ghostty", "kind": "agent", "role": "knows Ghostty windows, tabs and terminals", "owns": ["ghostty"]}

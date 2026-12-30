@@ -1,0 +1,12 @@
+{
+  "id": "shell",
+  "version": "0.1.0",
+  "app": {"name": "Nushell", "binary": "nu", "versions": ">=0.117, <0.118"},
+  "binary": "bin/casca-shell",
+  "interfaces": [{"name": "terminal", "version": 1}],
+  "mounts": [],
+  "permissions": ["exec:ps", "file:<home>/shell"],
+  "hooks": {"nu": "hooks/casca.nu"},
+  "knowledge": "knowledge/index.md",
+  "agent": {"name": "agent.shell", "prompt": "agent/profile.md", "methods": ["terminal.commands"]}
+}

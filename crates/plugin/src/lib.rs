@@ -10,21 +10,23 @@ mod task;
 use std::future::Future;
 use std::path::Path;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
 
 use casca_client::{Client, Error, Incoming};
 use casca_proto::methods::Method;
+use casca_proto::methods::event::{Emit, EmitParams, EmitResult};
 use casca_proto::methods::gui::{Close, Focus, Invoke};
 use casca_proto::methods::hello::{Hello, HelloParams};
 use casca_proto::methods::node::{Publish, PublishParams};
 use casca_proto::methods::terminal::{
-    self, Commands, CommandsResult, OpenParams, Opened, Output, OutputParams, OutputResult, Search,
-    SearchResult, SendKeys, SendText,
+    self, Commands, CommandsParams, CommandsResult, OpenParams, Opened, Output, OutputParams,
+    OutputResult, Search, SearchResult, SendKeys, SendText,
 };
 use casca_proto::{ClientKind, NodeId, RpcError};
 use serde::Serialize;
 use serde_json::Value;
-use tokio::sync::Notify;
+use tokio::sync::{Notify, watch};
 use tokio::task::JoinSet;
 
 pub use agent::{Agent, AgentRunner, Outcome};
@@ -82,9 +84,15 @@ pub trait Terminal: Send + Sync {
         let _ = keys;
         refuse(node, SendKeys::NAME)
     }
-    /// Newest first, at most `limit`.
-    fn commands<'a>(&'a self, node: &'a Name, limit: usize) -> Answer<'a, CommandsResult> {
-        let _ = limit;
+    /// Newest first, at most `limit` (`params.limit`, capped), honouring
+    /// the filters in `params`.
+    fn commands<'a>(
+        &'a self,
+        node: &'a Name,
+        params: &'a CommandsParams,
+        limit: usize,
+    ) -> Answer<'a, CommandsResult> {
+        let _ = (params, limit);
         refuse(node, Commands::NAME)
     }
     /// The kit cuts `text` to `max_bytes` (capped) if the handler returns more.
@@ -115,12 +123,73 @@ fn refuse<T>(node: &Name, method: &str) -> Answer<'static, T> {
 }
 
 /// Tells the runner that the tree changed. Cheap to clone.
-#[derive(Debug, Clone, Default)]
-pub struct Changes(Arc<Notify>);
+#[derive(Debug, Clone)]
+pub struct Changes(Arc<ChangeState>);
+
+#[derive(Debug)]
+struct ChangeState {
+    wake: Notify,
+    /// Changes asked for so far, and the newest one whose tree the core
+    /// has accepted.
+    asked: AtomicU64,
+    published: watch::Sender<u64>,
+}
+
+impl Default for Changes {
+    fn default() -> Self {
+        Changes(Arc::new(ChangeState {
+            wake: Notify::new(),
+            asked: AtomicU64::new(0),
+            published: watch::Sender::new(0),
+        }))
+    }
+}
 
 impl Changes {
+    /// Republish soon; does not wait.
     pub fn notify(&self) {
-        self.0.notify_one();
+        self.0.asked.fetch_add(1, Ordering::SeqCst);
+        self.0.wake.notify_one();
+    }
+
+    /// Republish, and return once the core has accepted a tree that
+    /// includes this change: a node added before this call can be named
+    /// in a reply right after. `false` if the runner stopped first.
+    pub async fn publish(&self) -> bool {
+        let wanted = self.0.asked.fetch_add(1, Ordering::SeqCst) + 1;
+        self.0.wake.notify_one();
+        let mut published = self.0.published.subscribe();
+        match published.wait_for(|&done| done >= wanted).await {
+            Ok(done) => *done != STOPPED,
+            Err(_closed) => false,
+        }
+    }
+}
+
+/// The `published` value once the runner has stopped.
+const STOPPED: u64 = u64::MAX;
+
+/// Writes events to the log over the runner's connection. Cheap to clone;
+/// fails with `Error::Closed` until `Runner::run` has connected and after
+/// it ends.
+#[derive(Debug, Clone, Default)]
+pub struct Emitter(Arc<Mutex<Option<Client>>>);
+
+impl Emitter {
+    pub async fn emit(&self, params: &EmitParams) -> Result<EmitResult, Error> {
+        let client = self
+            .0
+            .lock()
+            .map_err(|_poisoned| Error::Closed)?
+            .clone()
+            .ok_or(Error::Closed)?;
+        client.call::<Emit>(params).await
+    }
+
+    fn set(&self, client: Option<Client>) {
+        if let Ok(mut slot) = self.0.lock() {
+            *slot = client;
+        }
     }
 }
 
@@ -129,6 +198,7 @@ impl Changes {
 pub struct Runner<P> {
     plugin: Arc<P>,
     changes: Changes,
+    emitter: Emitter,
 }
 
 impl<P: Plugin> Runner<P> {
@@ -136,6 +206,18 @@ impl<P: Plugin> Runner<P> {
         Runner {
             plugin,
             changes: Changes::default(),
+            emitter: Emitter::default(),
+        }
+    }
+
+    /// Like `new`, with a `Changes` and an `Emitter` made beforehand
+    /// (`Changes::default()`, `Emitter::default()`), for a plugin whose
+    /// state holds them.
+    pub fn with(plugin: Arc<P>, changes: Changes, emitter: Emitter) -> Self {
+        Runner {
+            plugin,
+            changes,
+            emitter,
         }
     }
 
@@ -143,19 +225,47 @@ impl<P: Plugin> Runner<P> {
         self.changes.clone()
     }
 
+    pub fn emitter(&self) -> Emitter {
+        self.emitter.clone()
+    }
+
     /// Say `hello` as plugin `id`, publish the tree, then serve calls and
     /// republish on each change. Calls are served concurrently. Returns
     /// `Ok` when the daemon closes the connection.
     pub async fn run(self, socket: &Path, id: Name, version: &str) -> Result<(), Error> {
-        let (client, mut inbox) = Client::connect(socket).await.map_err(|_io| Error::Closed)?;
+        let (client, mut inbox) = match Client::connect(socket).await {
+            Ok(connected) => connected,
+            Err(_io) => {
+                self.changes.0.published.send_replace(STOPPED);
+                return Err(Error::Closed);
+            }
+        };
         let hello = HelloParams {
             name: id.clone(),
             kind: ClientKind::Plugin,
             version: version.into(),
             capabilities: Vec::new(),
         };
-        client.call::<Hello>(&hello).await?;
-        self.publish(&client).await?;
+        let joined = match client.call::<Hello>(&hello).await {
+            Ok(_) => self.publish(&client).await,
+            Err(e) => Err(e),
+        };
+        self.emitter.set(Some(client.clone()));
+        let served = match joined {
+            Ok(()) => self.serve_all(&client, &mut inbox, &id).await,
+            Err(e) => Err(e),
+        };
+        self.emitter.set(None);
+        self.changes.0.published.send_replace(STOPPED);
+        served
+    }
+
+    async fn serve_all(
+        &self,
+        client: &Client,
+        inbox: &mut casca_client::Inbox,
+        id: &Name,
+    ) -> Result<(), Error> {
         let mut calls = JoinSet::new();
         loop {
             tokio::select! {
@@ -171,18 +281,19 @@ impl<P: Plugin> Runner<P> {
                     Some(Incoming::Notification { .. }) => {}
                     None => return Ok(()),
                 },
-                () = self.changes.0.notified() => self.publish(&client).await?,
+                () = self.changes.0.wake.notified() => self.publish(client).await?,
                 Some(_done) = calls.join_next(), if !calls.is_empty() => {}
             }
         }
     }
 
     async fn publish(&self, client: &Client) -> Result<(), Error> {
+        // Read before the tree: every change asked for by now is in it.
+        let asked = self.changes.0.asked.load(Ordering::SeqCst);
         let roots = self.plugin.tree();
-        client
-            .call::<Publish>(&PublishParams { roots })
-            .await
-            .map(drop)
+        client.call::<Publish>(&PublishParams { roots }).await?;
+        self.changes.0.published.send_replace(asked);
+        Ok(())
     }
 
     /// Decode, check the node is ours, and run the handler.
@@ -229,11 +340,12 @@ impl<P: Plugin> Runner<P> {
                         reply(t.send_keys(local, &SendKeys::decode(params)?.keys).await)
                     }
                     Commands::NAME => {
-                        let limit = Commands::decode(params)?
+                        let p = Commands::decode(params)?;
+                        let limit = p
                             .limit
                             .unwrap_or(terminal::MAX_ENTRIES)
                             .min(terminal::MAX_ENTRIES);
-                        let mut result = t.commands(local, limit).await?;
+                        let mut result = t.commands(local, &p, limit).await?;
                         result.more |= result.commands.len() > limit;
                         result.commands.truncate(limit);
                         reply(Ok(result))
