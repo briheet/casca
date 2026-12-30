@@ -1,0 +1,6 @@
+# The one pin of the Rust toolchain. Read by the Nix flake (flake.nix) and by
+# rustup, so builds outside Nix use the same version.
+[toolchain]
+channel = "1.99.1"
+profile = "minimal"
+components = ["rustfmt", "clippy", "rust-src", "rust-analyzer"]

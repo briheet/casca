@@ -1,0 +1,29 @@
+# cargo-deny configuration (DEP-3). Run with `just deny`.
+
+[graph]
+# The platforms of the dev shell (flake.nix). Crates that are only built for
+# other targets (Windows, wasm) are not checked.
+targets = ["aarch64-apple-darwin", "x86_64-unknown-linux-gnu", "aarch64-unknown-linux-gnu"]
+
+[advisories]
+# RustSec advisories for vulnerable, unmaintained and yanked crates are errors.
+yanked = "deny"
+ignore = []
+
+[bans]
+multiple-versions = "deny"
+wildcards = "deny"
+# Workspace crates depend on each other by path, without a version.
+allow-wildcard-paths = true
+
+[licenses]
+# Licenses of the dependencies in Cargo.lock; anything else fails the check.
+# Unicode-3.0: the Unicode data tables in unicode-ident. Zlib: foldhash (the
+# hasher of hashbrown, used by rusqlite). Both are permissive.
+allow = ["MIT", "Apache-2.0", "Unicode-3.0", "Zlib"]
+# The workspace crates are `publish = false` and have no license yet.
+private = { ignore = true }
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

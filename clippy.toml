@@ -1,0 +1,14 @@
+# docs/code-review/lints.md
+# Tests may unwrap, index, print and panic (ERR-7 applies to non-test code).
+allow-unwrap-in-tests = true
+allow-indexing-slicing-in-tests = true
+allow-print-in-tests = true
+allow-panic-in-tests = true
+
+disallowed-methods = [
+  { path = "std::env::set_var", reason = "UNSAFE-12: unsound once threads exist" },
+  { path = "std::env::remove_var", reason = "UNSAFE-12" },
+  { path = "tokio::sync::mpsc::unbounded_channel", reason = "ASYNC-5: use a bounded channel; #[expect] with the bound if truly needed" },
+  { path = "tokio::io::AsyncBufReadExt::lines", reason = "SEC-1: no length cap; use casca_proto::LineBuffer" },
+  { path = "std::thread::sleep", reason = "ASYNC-1: blocks a worker in async code; #[expect] on dedicated threads" },
+]
