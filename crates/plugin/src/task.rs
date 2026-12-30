@@ -14,6 +14,11 @@ use serde_json::Value;
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 
+/// Long enough for a held `outward` call: the core's hold, then the call's
+/// own deadline, then a margin.
+pub const HELD_CALL_TIMEOUT: std::time::Duration =
+    std::time::Duration::from_secs(casca_proto::methods::approval::HOLD_TIMEOUT.as_secs() + 30 + 5);
+
 /// A task being worked on. Every call made through it carries the task's
 /// trace, so the core counts it to the task and `casca trace` shows it.
 #[derive(Debug)]
@@ -126,8 +131,34 @@ impl Task {
     /// Any call, in the task's trace: typed calls on nodes, an ask of
     /// another agent (which becomes a sub-task), an `outward` call the core
     /// holds for approval.
+    /// It waits the client's request timeout; use `request_within` for a
+    /// call the core may hold for approval.
     pub async fn call<M: Method>(&self, params: &M::Params) -> Result<M::Output, Error> {
-        let mut params = serde_json::to_value(params).map_err(Error::Json)?;
+        let params = serde_json::to_value(params).map_err(Error::Json)?;
+        serde_json::from_value(self.request(M::NAME, params).await?).map_err(Error::Json)
+    }
+
+    /// `call` by method name, for methods known only at run time (from a
+    /// manifest, or vendor `x-*` methods).
+    pub async fn request(&self, method: &str, params: Value) -> Result<Value, Error> {
+        self.client.request(method, self.traced(params)).await
+    }
+
+    /// `request` waiting up to `timeout`: for an `outward` call, give it
+    /// `HELD_CALL_TIMEOUT` so the person has the core's whole hold to decide.
+    pub async fn request_within(
+        &self,
+        method: &str,
+        params: Value,
+        timeout: std::time::Duration,
+    ) -> Result<Value, Error> {
+        self.client
+            .request_within(method, self.traced(params), timeout)
+            .await
+    }
+
+    /// `params` with this task's trace context in `_meta`.
+    fn traced(&self, mut params: Value) -> Value {
         if let Value::Object(map) = &mut params {
             Meta {
                 trace_id: self.meta.trace_id.clone(),
@@ -136,6 +167,6 @@ impl Task {
             }
             .write_to(map);
         }
-        serde_json::from_value(self.client.request(M::NAME, params).await?).map_err(Error::Json)
+        params
     }
 }

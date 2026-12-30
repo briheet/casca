@@ -1,1 +1,6 @@
-{"name": "agent.ghostty", "kind": "agent", "role": "knows Ghostty windows, tabs and terminals", "owns": ["ghostty"]}
+{"name": "agent.ghostty", "kind": "agent", "role": "knows Ghostty windows, tabs and terminals", "owns": ["ghostty"],
+ "methods": ["gui.*", "terminal.*"],
+ "model": {"backend": "claude-code", "profile": "<home>/agent.ghostty/profile.md",
+           "knowledge": "<home>/agent.ghostty/knowledge/index.md"},
+ "run": {"command": "casca-agent", "limits": {"wall_ms": 600000, "tokens": 2000000}},
+ "permissions": {"read": ["<home>/agent.ghostty"], "network": ["api.anthropic.com"], "exec": ["claude"]}}

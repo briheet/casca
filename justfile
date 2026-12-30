@@ -104,6 +104,11 @@ dev-agent-manifest: _shell
     mkdir -p "${CASCA_DEV_HOME:-target/dev-home}/manifests"
     echo '{"name": "agent.example", "kind": "agent", "role": "scripted example agent", "owns": ["demo"]}' > "${CASCA_DEV_HOME:-target/dev-home}/manifests/agent.example.json"
 
+# Run the model adapter as agent `name` against the dev daemon; its manifest in
+# $CASCA_DEV_HOME/manifests names the backend, profile and knowledge
+model-agent name: _shell
+    CASCA_SOCKET="${CASCA_DEV_HOME:-target/dev-home}/casca.sock" CASCA_AGENT={{name}} cargo run --locked --quiet -p casca-agent -- --home "${CASCA_DEV_HOME:-target/dev-home}"
+
 # The dev daemon's agents
 agents: _shell
     cargo run --locked --quiet --bin casca -- --home "${CASCA_DEV_HOME:-target/dev-home}" agents
@@ -143,8 +148,8 @@ doctor: _shell
 # Live test of the real binary in a throwaway home directory (never ~/.casca);
 # an argument names the home to use, e.g. `just smoke /tmp/x/home`
 smoke *home: _shell
-    cargo build --locked --bin casca --bin casca-ghostty --bin casca-shell --example demo --example agent
-    scripts/smoke.sh target/debug/casca target/debug/examples/demo target/debug/examples/agent target/debug/casca-ghostty target/debug/casca-shell {{home}}
+    cargo build --locked --bin casca --bin casca-ghostty --bin casca-shell --bin casca-agent --example demo --example agent
+    scripts/smoke.sh target/debug/casca target/debug/examples/demo target/debug/examples/agent target/debug/casca-ghostty target/debug/casca-shell target/debug/casca-agent {{home}}
 
 # The real chain on real programs, never the person's: a private tmux server
 # (own -L name, -f /dev/null) with a pane running the flake's nu and the hook,

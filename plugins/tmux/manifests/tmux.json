@@ -1,1 +1,2 @@
-{"name": "tmux", "kind": "plugin", "role": "publishes tmux sessions, windows and panes"}
+{"name": "tmux", "kind": "plugin", "role": "publishes tmux sessions, windows and panes",
+ "permissions": {"exec": ["tmux"], "sockets": ["/private/tmp/tmux-<uid>"]}}

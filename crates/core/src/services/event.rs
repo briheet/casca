@@ -178,17 +178,22 @@ impl EventService {
         }
         let (actor, standing) = self.registry.caller(caller.id);
         let unavailable = self.unavailable(caller, p.kind.as_str());
-        let problem =
-            (standing == Standing::Runtime && p.kind == runtime::FAILED_EVENT).then(|| {
-                let agent = p
-                    .payload
-                    .as_ref()
-                    .and_then(|v| v.get("agent"))
-                    .and_then(Value::as_str)
-                    .and_then(|a| Name::new(a).ok())
-                    .map_or_else(|| "unknown".to_string(), String::from);
-                Problem::new(ProblemKind::AgentFailed, agent, p.summary.clone())
-            });
+        let from_runtime = match p.kind.as_str() {
+            runtime::FAILED_EVENT => Some(ProblemKind::AgentFailed),
+            runtime::DENIED_EVENT => Some(ProblemKind::SandboxDenied),
+            _ => None,
+        }
+        .filter(|_kind| standing == Standing::Runtime);
+        let problem = from_runtime.map(|kind| {
+            let agent = p
+                .payload
+                .as_ref()
+                .and_then(|v| v.get("agent"))
+                .and_then(Value::as_str)
+                .and_then(|a| Name::new(a).ok())
+                .map_or_else(|| "unknown".to_string(), String::from);
+            Problem::new(kind, agent, p.summary.clone())
+        });
         let problem = problem.or_else(|| {
             unavailable.map(|plugin| {
                 Problem::new(ProblemKind::PluginUnavailable, plugin, p.summary.clone())

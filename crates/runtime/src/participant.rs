@@ -22,11 +22,11 @@ use casca_proto::methods::task::Usage;
 use casca_proto::{
     ClientKind, Event, Filter, Interface, Meta, Name, Node, NodeId, RpcError, codes,
 };
-use serde_json::Value;
+use serde_json::{Value, json};
 use tokio::sync::{mpsc, oneshot};
 use tokio::task::JoinSet;
 
-use crate::supervisor::{Report, Supervisor};
+use crate::supervisor::{Detail, Report, Supervisor};
 
 /// Calls served at once; past it a call is refused.
 const MAX_CALLS: usize = 32;
@@ -248,8 +248,7 @@ impl Participant {
         let Ok(kind) = Name::new(report.kind) else {
             return;
         };
-        // `Running` always serializes; `None` would only drop the payload.
-        let payload = serde_json::to_value(&report.running).ok();
+        let (summary, payload) = Self::render(&report);
         let traces: Vec<Option<Name>> = match report.traces.is_empty() {
             true => vec![None],
             false => report.traces.into_iter().map(Some).collect(),
@@ -257,7 +256,7 @@ impl Participant {
         for trace_id in traces {
             let params = EmitParams {
                 kind: kind.clone(),
-                summary: report.running.to_string(),
+                summary: summary.clone(),
                 payload: payload.clone(),
                 trace_id,
                 parent_id: None,
@@ -265,5 +264,37 @@ impl Participant {
             // A failed emit has nowhere else to be reported.
             let _ = client.call::<Emit>(&params).await;
         }
+    }
+
+    /// A report's summary and payload: the agent as it is now, and what the
+    /// report adds (the launcher; the refused access).
+    fn render(report: &Report) -> (String, Option<Value>) {
+        let running = &report.running;
+        // `Running` always serializes to an object; `None` would only drop the payload.
+        let mut payload = serde_json::to_value(running).ok();
+        let extra = match &report.detail {
+            Detail::None => return (running.to_string(), payload),
+            Detail::Launched {
+                launcher,
+                policy,
+                note,
+            } => (
+                format!("{running} ({note})"),
+                json!({"launcher": launcher.as_str(), "policy": policy, "note": note}),
+            ),
+            Detail::Denied { launcher, denial } => (
+                format!(
+                    "{} was refused {denial} by the sandbox: its manifest does not grant it (as {} reported it)",
+                    running.agent,
+                    launcher.as_str()
+                ),
+                json!({"launcher": launcher.as_str(),
+                       "denied": {"access": denial.access, "target": denial.target}}),
+            ),
+        };
+        if let (Some(Value::Object(map)), Value::Object(more)) = (&mut payload, extra.1) {
+            map.extend(more);
+        }
+        (extra.0, payload)
     }
 }

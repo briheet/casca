@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Live smoke test: runs the real binary against a throwaway home directory.
 # Usage: smoke.sh <casca binary> <demo plugin binary> <example agent binary> <ghostty plugin binary>
-# <shell plugin binary> [home]. Exits non-zero on the first failed expectation. Never uses ~/.casca:
+# <shell plugin binary> <model agent binary> [home]. Exits non-zero on the first failed expectation. Never uses ~/.casca:
 # every command gets an explicit --home. The Ghostty plugin runs with --fake: the smoke test never
 # touches Ghostty. The shell plugin gets report lines written by this script, never a real shell.
 set -euo pipefail
@@ -11,7 +11,8 @@ demo=$2
 agent=$3
 ghostty=$4
 shell=$5
-home=${6:-$(mktemp -d)/casca-home}
+model=$6
+home=${7:-$(mktemp -d)/casca-home}
 unset CASCA_HOME
 rm -rf "$home"
 daemon_pid=
@@ -20,6 +21,7 @@ agent_pid=
 ghostty_pid=
 shell_pid=
 standin_pid=
+model_pid=
 
 casca() { "$bin" --home "$home" "$@"; }
 fail() { echo "FAIL: $*" >&2; exit 1; }
@@ -35,6 +37,7 @@ cleanup() {
     if [ -n "$ghostty_pid" ]; then kill "$ghostty_pid" 2>/dev/null || true; fi
     if [ -n "$shell_pid" ]; then kill "$shell_pid" 2>/dev/null || true; fi
     if [ -n "$standin_pid" ]; then kill "$standin_pid" 2>/dev/null || true; fi
+    if [ -n "$model_pid" ]; then kill "$model_pid" 2>/dev/null || true; fi
     if [ -n "$daemon_pid" ]; then kill -9 "$daemon_pid" 2>/dev/null || true; fi
 }
 trap cleanup EXIT
@@ -209,6 +212,29 @@ for _ in $(seq 100); do
 done
 if casca tree | grep -q "$new"; then fail "a closed ghostty terminal stayed in the tree"; fi
 echo "ok: a closed ghostty terminal leaves the tree"
+
+# The model adapter as the Ghostty agent with the scripted backend (no model, no CLI, no
+# network): it reads the tree through its tools and ends done with what it read as evidence.
+repo=$(pwd)
+printf '%s\n' "{\"name\": \"agent.ghostty\", \"kind\": \"agent\", \"role\": \"knows Ghostty\",
+ \"owns\": [\"ghostty\"], \"methods\": [\"gui.*\", \"terminal.open\"],
+ \"model\": {\"backend\": \"script\", \"profile\": \"$repo/plugins/ghostty/agent/profile.md\",
+           \"knowledge\": \"$repo/plugins/ghostty/knowledge/index.md\"}}" >"$home/manifests/agent.ghostty.json"
+casca call manifest.reload >/dev/null
+CASCA_SOCKET="$home/casca.sock" CASCA_AGENT=agent.ghostty "$model" --home "$home" 2>>"$home.log" &
+model_pid=$!
+for _ in $(seq 100); do
+    casca agents | grep -Eq '^agent\.ghostty .*#[0-9]+' && break
+    sleep 0.05
+done
+modeled=$(casca ask agent.ghostty what is open)
+expect "the model agent ends done" "$modeled" '^done: listed the tree$'
+expect "the model agent gives what it read as evidence" "$modeled" '^  evidence: node ghostty/app'
+if ls "$home/agents/agent.ghostty" | grep -q '^w'; then fail "a model session directory stayed"; fi
+echo "ok: the model agent's session directory is removed"
+kill "$model_pid"
+wait "$model_pid" 2>/dev/null || true
+model_pid=
 kill "$ghostty_pid"
 wait "$ghostty_pid" 2>/dev/null || true
 ghostty_pid=
@@ -233,7 +259,7 @@ for _ in $(seq 100); do
 done
 [ -d "$home/shell" ] || fail "the shell plugin did not create its spool"
 echo "ok: the shell plugin creates its spool once joined"
-sleep 60 &
+/bin/sleep 60 &  # the system one: its process is named `sleep` (coreutils is one binary)
 standin_pid=$!
 s=$standin_pid
 line() { echo "{\"v\":1,\"shell\":\"sleep\",\"pid\":$s,\"tty\":\"/dev/smoke1\",$1}"; }

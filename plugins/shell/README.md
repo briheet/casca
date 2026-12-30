@@ -24,7 +24,8 @@ To remove it, delete that line and start a new shell. The hook appends to
 `$env.config.hooks.pre_execution` and `pre_prompt` and replaces nothing. A command typed with
 a leading space is not reported. Commands are cut to 4096 characters.
 
-Run the plugin with `casca-shell` (`--home`, or `CASCA_HOME`; default `~/.casca`; the socket is
+Its manifest (`manifests/shell.json`) grants it `<home>/shell` (the spool) and `pgrep`; under
+the runtime's sandbox that is all it gets. Run the plugin with `casca-shell` (`--home`, or `CASCA_HOME`; default `~/.casca`; the socket is
 `<home>/casca.sock` unless `--socket` or `CASCA_SOCKET`).
 
 ## The report channel
@@ -61,7 +62,8 @@ Other shells need only a new hook file in `hooks/` that writes these lines: zsh 
 - The spool is read every 100 ms, at most 64 KiB per file per read, lines up to 16 KiB, at
   most 256 files; a file read to its end past 1 MiB is removed and the hook starts a new one
   (`src/spool.rs`). A line appended in the instant between that read and the removal is lost.
-- Every second one `ps -o pid=,comm=` (2 s timeout) checks the sessions' shells. A session
+- Every second `pgrep -l -x <shell>` (2 s timeout; `pgrep` because the setuid `/bin/ps` cannot
+  run in the sandbox) checks the sessions' shells. A session
   goes, with its file, when its pid is gone or runs another command name.
 
 ## Known limits

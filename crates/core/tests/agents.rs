@@ -1272,3 +1272,32 @@ async fn only_steerers_start_and_stop_agents() {
     })
     .await
 }
+
+#[tokio::test]
+async fn runtime_reports_of_failures_and_denials_are_problems() {
+    let daemon = Daemon::start(&[(
+        "runtime",
+        json!({"name": "runtime", "kind": "runtime", "role": "starts agents"}),
+    )])
+    .await;
+    let (runtime, _inbox) = daemon.connect("runtime", ClientKind::Runtime).await;
+    let (other, _other_inbox) = daemon.connect("someone", ClientKind::Adapter).await;
+    let denied = json!({"kind": "runtime.denied", "summary": "agent.x was refused read of /etc/secret",
+        "payload": {"agent": "agent.x", "denied": {"access": "read", "target": "/etc/secret"}}});
+    // From a participant without a runtime manifest: a plain event.
+    other
+        .request("event.emit", denied.clone())
+        .await
+        .expect("emit");
+    assert!(!daemon.problems().await.contains("sandbox.denied"));
+    runtime.request("event.emit", denied).await.expect("emit");
+    let failed = json!({"kind": "runtime.failed", "summary": "agent.x exited", "payload": {"agent": "agent.x"}});
+    runtime.request("event.emit", failed).await.expect("emit");
+    let problems = daemon.problems().await;
+    assert!(problems.contains("sandbox.denied"), "{problems}");
+    assert!(
+        problems.contains("refused read of /etc/secret"),
+        "{problems}"
+    );
+    assert!(problems.contains("agent.failed"), "{problems}");
+}

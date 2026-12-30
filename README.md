@@ -29,7 +29,7 @@ whether the person started it or an agent did.
 
 ## What works today
 
-Built and tested (183 tests passing in the last `just check`, macOS):
+Built and tested (211 tests passing in the last `just check`, macOS):
 
 - the core daemon: JSON-RPC over a Unix socket, routing by capability and by node, an
   append-only SQLite event log with traces;
@@ -37,7 +37,12 @@ Built and tested (183 tests passing in the last `just check`, macOS):
 - the plugin kit: the `Plugin`, `Gui`, `Terminal` and `Agent` traits;
 - the agent protocol: manifests, routing by ownership, tasks, an approval hold for outward
   actions, visibility rules, budgets;
-- the runtime that starts and stops agent processes;
+- the runtime that starts and stops agents and plugins, each inside the nono sandbox with only
+  what its manifest's `permissions` allow (tmux, shell and the example agent run confined;
+  Ghostty's plugin is marked unconfined because it needs Apple Events);
+- `casca-agent`, the adapter that makes a coding-agent CLI a casca agent: its only tools are the
+  casca methods its manifest allows, and it reports token use. Backends for Claude Code and
+  Codex; tested with a scripted model and recorded CLI output only;
 - the `casca` CLI;
 - three plugins: Ghostty (its windows, tabs and terminals; macOS), tmux (clients, sessions,
   windows, panes) and the shell (one node per live Nushell session with its command history,
@@ -46,12 +51,16 @@ Built and tested (183 tests passing in the last `just check`, macOS):
   terminal > tmux client > session > window > pane > shell. `just chain` checks that on a
   private tmux server and a real Nushell.
 
-Partly built: plugin agents. A knowledge pack and profile exist for Ghostty only; no plugin
-has a model-backed agent yet. Plugins are started by hand (`just ghostty-plugin`,
-`just tmux-plugin`, `just shell-plugin`); the core does not launch them.
+Not verified: **no real model has run as a casca agent.** The agents' CLIs have no
+credential yet: casca never signs them in and grants no keychain access; a token passed to
+`casca-agent` is the intended source, and how it gets there is not decided.
 
-Not built: speech input, the operator agent itself, model-backed agents (Claude Code and Codex
-adapters), the sandbox (nono is the chosen tool), starting at login, window management,
+Partly built: plugin agents. A profile and knowledge pack exist for Ghostty only
+(`plugins/ghostty/manifests/agent.ghostty.json`). Participants run when someone calls
+`runtime.start`, or by hand (`just ghostty-plugin`, `just tmux-plugin`, `just shell-plugin`);
+nothing starts them at login and nothing restarts them.
+
+Not built: speech input, the operator agent itself, starting at login, window management,
 notifications, Slack and other apps, Linux and Windows support. There is no package on any
 registry.
 
@@ -206,11 +215,14 @@ knowledge pack. Full guide:
 
 ## Roadmap
 
-In rough order. Done: the Ghostty, tmux and Nushell plugins (without their agents). Not done:
+In rough order. Done: the Ghostty, tmux and Nushell plugins (without their agents); the
+sandbox; the model adapter with Claude Code and Codex backends (not run against a model).
+Not done:
 
-1. The plugins' agents with their knowledge packs (tmux and shell have no pack yet); hooks for
-   zsh, bash and fish; the core loading and launching plugin packages.
-2. Claude Code and Codex adapters, run inside the nono sandbox.
+1. A credential source for model-backed agents, then a first real run of each backend.
+2. The plugins' agents with their knowledge packs (tmux and shell have none yet); hooks for
+   zsh, bash and fish; the core loading and launching plugin packages; always-on start and
+   restart.
 3. The operator agent.
 4. Speech input.
 5. Notifications, window management, starting at login.

@@ -166,6 +166,42 @@ pub struct Usage {
     pub context_limit: u64,
     #[serde(default)]
     pub cost_usd: f64,
+    /// Fields the agent could not know (its model CLI did not report
+    /// them): their zeros mean "unknown", not "none".
+    #[serde(default, skip_serializing_if = "Unknown::is_none")]
+    pub unknown: Unknown,
+}
+
+/// Which `Usage` fields are unknown.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Unknown {
+    /// `tokens_in` and `tokens_out`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub tokens: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cached: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub cost: bool,
+    /// `context_used` and `context_limit`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub context: bool,
+}
+
+impl Unknown {
+    pub fn is_none(&self) -> bool {
+        *self == Unknown::default()
+    }
+
+    /// Unknown in either: what a sum of the two cannot know.
+    #[must_use]
+    pub fn either(self, other: Unknown) -> Unknown {
+        Unknown {
+            tokens: self.tokens || other.tokens,
+            cached: self.cached || other.cached,
+            cost: self.cost || other.cost,
+            context: self.context || other.context,
+        }
+    }
 }
 
 impl Usage {

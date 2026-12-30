@@ -13,6 +13,11 @@ use super::debug::{Format, Rendered};
 use crate::node::{Effect, NodeId};
 use crate::text::Escaped;
 
+/// How long the core holds an `outward` call for the person before it
+/// fails it (`-32008`). A caller waits at least this long plus the call's
+/// own deadline before giving up on a held call.
+pub const HOLD_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10 * 60);
+
 #[derive(Debug)]
 pub struct List;
 #[derive(Debug)]

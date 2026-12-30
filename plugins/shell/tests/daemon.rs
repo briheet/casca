@@ -15,9 +15,10 @@ use casca_plugin::proto::methods::terminal::CommandsParams;
 use support::{Setup, all, placed, wait};
 use tokio::process::{Child, Command};
 
-/// A live process to stand for a shell: `sleep`, so its name is `sleep`.
+/// A live process to stand for a shell: the system `sleep`, so its process
+/// name is `sleep` (the flake's coreutils `sleep` runs as `coreutils`).
 fn stand_in() -> Child {
-    Command::new("sleep")
+    Command::new("/bin/sleep")
         .arg("60")
         .kill_on_drop(true)
         .spawn()

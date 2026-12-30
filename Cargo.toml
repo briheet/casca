@@ -3,7 +3,7 @@ resolver = "3"
 # Plugin crates are listed one by one: a directory in plugins/ may hold no
 # crate (shell hooks) or be half written, and a glob would then break every build.
 members = ["crates/proto", "crates/client", "crates/plugin",
-    "crates/runtime", "crates/core", "crates/cli",
+    "crates/runtime", "crates/core", "crates/cli", "crates/agent",
     "plugins/ghostty", "plugins/tmux", "plugins/shell"]
 
 [workspace.package]

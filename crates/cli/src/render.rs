@@ -91,14 +91,17 @@ impl Display for TaskSteps<'_> {
         }
         if !now.state.is_open() {
             let u = &now.usage;
+            let known =
+                |unknown: bool, value: String| if unknown { "?".to_string() } else { value };
+            let k = u.unknown;
             write!(
                 f,
-                "\n  usage {} tok ({} in, {} out, {} cached), ${:.4}, {}s",
-                u.tokens(),
-                u.tokens_in,
-                u.tokens_out,
-                u.cached,
-                u.cost_usd,
+                "\n  usage {} tok ({} in, {} out, {} cached), ${}, {}s",
+                known(k.tokens, u.tokens().to_string()),
+                known(k.tokens, u.tokens_in.to_string()),
+                known(k.tokens, u.tokens_out.to_string()),
+                known(k.cached, u.cached.to_string()),
+                known(k.cost, format!("{:.4}", u.cost_usd)),
                 now.age_ms.div_ceil(1000)
             )?;
         }

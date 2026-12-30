@@ -82,15 +82,53 @@ and what they provide. The fix is to start the adapter. The daemon was then kill
 | `shutdown.unclean` | the previous run ended without `core.stopped` | crash file, stderr |
 | `panic` | the previous run panicked | the archived crash file |
 | `log.error` | the daemon logged an error | the `log.error` event |
-| `call.denied` | an `outward` call was denied, or nobody decided within 30 s | its trace: `approval.requested`, then the `rpc.result` |
+| `call.denied` | an `outward` call was denied, or nobody decided within 10 min | its trace: `approval.requested`, then the `rpc.result` |
 | `task.failed` | a task ended `failed`/`cannot_reach`: the agent refused, failed, or disconnected (the summary has its last progress) | the task's trace; the agent's stderr |
 | `task.out_of_budget` | a task passed its deadline or tokens | the trace: the last `task.progress` |
 | `task.outlook_missing` | a quarter of a task's budget passed with no outlook | the agent |
 | `manifest.rejected` | a manifest file was not loaded; the summary names the file and why | `<home>/manifests/` |
 | `participant.rejected` | a `hello` used a manifest's name with the wrong kind, or twice | the summary |
-| `agent.failed` | the runtime reported an agent that did not start, exited unasked, or hit a limit | the runtime's events in that trace |
+| `agent.failed` | the runtime reported a participant that did not start, exited unasked, or hit a limit | the runtime's events in that trace; `<home>/runtime/sandbox/<name>/nono.err` |
+| `sandbox.denied` | the sandbox refused a participant an access, as nono reported after the run | the `runtime.denied` event; the participant's `policy.json` |
+| `plugin.unavailable` | a plugin said its app cannot be reached | the plugin's stderr; the app |
 
 A repeat of the same kind and subject raises the count of one entry.
+
+## Sandbox denials
+
+A participant the runtime starts runs in nono with only what its manifest's `permissions`
+allow ([plugins.md](plugins.md), "Permissions"). When it fails in a way that looks like a
+missing access:
+
+1. `casca problems`: `sandbox.denied` names the participant and what nono reported refused;
+   `agent.failed` says it exited and how.
+2. `<home>/runtime/sandbox/<name>/policy.json`: the policy it ran under (also in the
+   `runtime.started` event, with `launcher`: `nono` or `direct`).
+3. `<home>/runtime/sandbox/<name>/nono.err`: nono's standard error for the last run; its audit
+   record is under `nono/state/nono/audit/` in the same directory.
+4. Refused file accesses are not reliably reported by nono 0.84: no `sandbox.denied` does not
+   prove nothing was refused. Compare what the participant opens with the policy.
+5. Known limits: a port in `network` is refused at manifest load (ports are not enforced);
+   setuid programs such as `/bin/ps` cannot run confined (`pgrep` can); Ghostty's plugin needs
+   `unconfined` and a runtime started with `--allow-unconfined`.
+
+## Model failures
+
+A model-backed agent (`casca-agent`) reports a failed session as `task.failed`; the summary
+starts with the reason:
+
+| Summary starts with | Meaning |
+|---|---|
+| `the model did not start: no credential: CLAUDE_CODE_OAUTH_TOKEN is not set` | Claude Code was given no token; casca never signs in and grants no keychain |
+| `the model did not start: codex is not signed in` | no `CODEX_API_KEY` and no sign-in in the agent's own `CODEX_HOME` |
+| `the model did not start: cannot run ...` | the CLI is not on the sandboxed `PATH` (`exec` in the manifest) |
+| an API error name (for example `no_credential`) | what the CLI reported from the API |
+| `the model session ended without finishing` | the CLI exited without a result |
+| `the cap of 40 tool calls per task is reached` | the bridge stopped the model |
+
+The usage in `task.progress` and `task.result` shows `?` for numbers the CLI did not report.
+The CLI's own files are in `<home>/state/<name>/` (`claude/`, `codex/`, `tmp/`). No real model
+run has been made yet, so the real CLIs' messages for these cases are not all confirmed.
 
 ## Files and logs
 
@@ -114,6 +152,8 @@ All in the home (`--home`, `CASCA_HOME`, default `~/.casca`):
 |---|---|
 | `CASCA_HOME` | the home directory, as `--home` |
 | `CASCA_LOG` | stderr log filter, default `info`: a level (`debug`) or `target=level` pairs (`info,casca_core=debug`) |
+| `CLAUDE_CODE_OAUTH_TOKEN`, `CODEX_API_KEY` | the credential a model-backed agent passes to its CLI; read by `casca-agent` only |
+| `CASCA_CLAUDE` | the Claude Code CLI `casca-agent` runs, default `claude` on `PATH` |
 | `CASCA_DEV_HOME` | home of the `just dev-daemon`, `problems`, `trace` and `doctor` recipes; default `target/dev-home` |
 | `RUST_BACKTRACE` | not needed for the crash file, whose backtrace is captured regardless (see above for its limits) |
 

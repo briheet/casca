@@ -127,6 +127,20 @@ dependencies = [
 ]
 
 [[package]]
+name = "casca-agent"
+version = "0.1.0"
+dependencies = [
+ "casca-client",
+ "casca-core",
+ "casca-ghostty",
+ "casca-plugin",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "casca-client"
 version = "0.1.0"
 dependencies = [

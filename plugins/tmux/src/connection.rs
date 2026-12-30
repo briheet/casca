@@ -57,7 +57,10 @@ impl Connection {
         changed: Arc<Notify>,
     ) -> Result<Connection, TmuxError> {
         let mut command = Command::new("tmux");
-        command.arg("-N");
+        // `-u`: UTF-8 whatever the locale. Without a UTF-8 locale (the
+        // runtime starts plugins with no LANG) tmux writes `_` for the tabs
+        // that separate the fields of every listing.
+        command.args(["-u", "-N"]);
         if let Some(socket) = socket {
             command.args(["-L", socket]);
         }

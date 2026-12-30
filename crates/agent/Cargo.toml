@@ -1,0 +1,27 @@
+[package]
+name = "casca-agent"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "casca-agent"
+path = "src/main.rs"
+
+[dependencies]
+casca-plugin.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+# `process` for the model CLI, `fs` for the session directories, `io-std`
+# for the tool relay on stdio.
+tokio = { workspace = true, features = ["process", "fs", "io-std"] }
+
+[dev-dependencies]
+# The first agent run this way, against its fake.
+casca-ghostty = { path = "../../plugins/ghostty" }
+casca-client.workspace = true
+casca-core.workspace = true
+tempfile.workspace = true
+
+[lints]
+workspace = true

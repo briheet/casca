@@ -5,7 +5,7 @@
   "binary": "bin/casca-shell",
   "interfaces": [{"name": "terminal", "version": 1}],
   "mounts": [],
-  "permissions": ["exec:ps", "file:<home>/shell"],
+  "permissions": ["exec:pgrep", "file:<home>/shell"],
   "hooks": {"nu": "hooks/casca.nu"},
   "knowledge": "knowledge/index.md",
   "agent": {"name": "agent.shell", "prompt": "agent/profile.md", "methods": ["terminal.commands"]}

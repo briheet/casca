@@ -104,7 +104,7 @@ impl Watcher {
             .sessions()
             .map(|s| (s.who.pid, s.who.shell.clone()))
             .collect();
-        // If `ps` fails, nothing is dropped this time.
+        // If `pgrep` fails, nothing is dropped this time.
         let Ok(running) = alive(&shells).await else {
             return;
         };

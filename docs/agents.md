@@ -1,6 +1,6 @@
 # Agents on the protocol
 
-Date: 2026-12-30. Status: **decided by the owner**; the core side is built (section 10 says
+Date: 2026-12-30. Status: **decided by the owner**; the core side is built (section 12 says
 exactly what is and is not). Wire details are in [protocol.md](protocol.md); the types are in
 `casca-proto` (`manifest`, `methods::agent`, `methods::task`, `methods::approval`,
 `methods::runtime`).
@@ -114,10 +114,14 @@ resolved budget; the agent's quick reply accepts (any result) or refuses (an err
 ## 7. The runtime (decision 1)
 
 A participant with a runtime manifest serving `runtime@1` on `<id>/self`: `start {agent}`,
-`stop {agent, reason}` (act), `list` (read). It starts agents from their manifest's `run` with
-`CASCA_SOCKET` and `CASCA_AGENT` set, enforces `limits`, sums usage from `task.progress` and
-`task.result` payloads, and reports with `runtime.started`, `runtime.stopped`, `runtime.usage`
-and `runtime.failed` events; `runtime.failed` from it is problem `agent.failed`.
+`stop {agent, reason}` (act), `list` (read). It starts agents, and plugins, from their
+manifest's `run` with `CASCA_SOCKET`, `CASCA_AGENT` and `CASCA_HOME` set, inside the sandbox
+(section 11), enforces `limits`, sums usage from `task.progress` and `task.result` payloads,
+and reports with `runtime.started` (with `launcher`: `nono` or `direct`, and the policy file),
+`runtime.stopped`, `runtime.usage`, `runtime.failed` and `runtime.denied` events. From it,
+`runtime.failed` is problem `agent.failed` and `runtime.denied` is problem `sandbox.denied`
+(subject: the participant). It starts nothing by itself: a participant runs when someone with
+standing calls `runtime.start`; there is no always-on start and no restart policy.
 
 ## 8. The start/stop problem (research.md section 15)
 
@@ -129,12 +133,12 @@ and `runtime.failed` events; `runtime.failed` from it is problem `agent.failed`.
 | Starting when preconditions hold | `start_when`, evaluated by plain code |
 | Unpredictable duration | No: only a budget |
 | Review that does not converge | No |
-| Acting outside the brief | Partly: visibility, approval of `outward`; not judgement, no sandbox yet |
+| Acting outside the brief | Partly: visibility, approval of `outward`, the tool bridge, the sandbox; not judgement |
 
 ## 9. Open questions
 
-1. A held call waits up to 10 min for a decision, but the client library's default request
-   timeout is 35 s: a caller that wants the outcome must raise its own timeout. An
+1. A held call waits up to 10 min for a decision; a caller must wait that long
+   (`casca_plugin::HELD_CALL_TIMEOUT` with `Task::request_within`; the tool bridge does). An
    asynchronous hold (reply "held", result later) would remove that coupling.
 2. "The person" is any CLI connection without a manifest. Every process of the user can open
    the socket, so standing is not a security boundary until agents run sandboxed.
@@ -149,15 +153,96 @@ and `runtime.failed` events; `runtime.failed` from it is problem `agent.failed`.
 7. "Input into a node the person is using needs approval" is not built.
 8. Task node changes write no `node.changed`; the `task.*` events are their change feed.
 
-## 10. Built and not built
+## 10. Model-backed agents
+
+`casca-agent` (`crates/agent`) is an agent whose work is done by a coding-agent CLI. It reads
+its manifest (the runtime's copy in `<home>/state/<name>/manifest.json`, else
+`<home>/manifests/`) and needs a `model`:
+
+```json
+"methods": ["gui.*", "terminal.*"],
+"model": {"backend": "claude-code", "model": "...", "profile": "<home>/agent.ghostty/profile.md",
+          "knowledge": "<home>/agent.ghostty/knowledge/index.md"}
+```
+
+- **The seam** (`crates/agent/src/model.rs`): a backend gets a session (a stable prefix of
+  profile and knowledge index, the task's prompt, the tools, the model name, an empty working
+  directory, limits) and returns a stream of events: text, tool calls (for the record), usage,
+  then one `Finished` or `Failed`. Dropping the stream cancels the session.
+- **Backends:** `claude-code` (Claude Code 2.1.351, `claude -p` with its own
+  `CLAUDE_CONFIG_DIR`, built-in tools off), `codex` (Codex 0.177.3, `codex exec --json` with its
+  own `CODEX_HOME` and a generated `config.toml`: shell tool, web search, images, multi-agent,
+  apps, plugins, hooks, memories off; read-only sandbox; no approval prompts; history not
+  kept), and `script` (a scripted fake for tests).
+- **The tool bridge:** the model's only tools are casca methods, served by `casca-agent mcp`
+  as an MCP server: `node_tree`, `knowledge_read` (files of the knowledge index's directory),
+  `task_progress`, `task_question`, `task_result`, `agent_ask`, and one tool per method the
+  manifest's `methods` allows (`gui.*`, `terminal.*`, and vendor methods named exactly;
+  a vendor wildcard gives no tool and is reported). Each call goes to the core in the task's
+  trace, so visibility, effects and the approval hold apply as to any agent; an `outward`
+  call waits the whole hold. At most 40 tool calls per task and 16 KiB per result.
+- **What the model can do:** read the tree and the knowledge index, call the allowed methods,
+  ask other agents, report progress, ask the requester a question, finish with evidence.
+  **What it cannot:** run shell commands, read or write files outside the knowledge
+  directory, browse the web (the CLI's own tools are off; the sandbox confines the process),
+  or call methods its manifest does not list.
+- **Usage:** each session's tokens (in, out, cached) and cost go into `task.progress` and
+  `task.result`. A number the CLI did not report is marked unknown (`Usage.unknown`) and
+  `casca` prints `?` for it; nothing is estimated.
+- **Credentials:** casca never signs a CLI in and grants no keychain access. Claude Code is
+  given `CLAUDE_CODE_OAUTH_TOKEN` (from `claude setup-token`) through casca-agent's
+  environment; Codex `CODEX_API_KEY`, or a sign-in the person made in the agent's own
+  `CODEX_HOME`. Without one the session does not start and the task fails with
+  "the model did not start: no credential: ..." (problem `task.failed`). How the token
+  reaches casca-agent (a secret store, the runtime) is not decided.
+
+## 11. The sandbox
+
+Every participant the runtime starts runs inside nono 0.84 (from the flake), under a policy
+generated from its manifest's `permissions` (`crates/runtime/src/sandbox/`; the vocabulary is
+in [plugins.md](plugins.md), "Permissions"). The policy is written to
+`<home>/runtime/sandbox/<name>/policy.json` and shown in `runtime.started`.
+
+- **Default-deny.** Only what is listed is allowed, plus what every process needs: the
+  system's programs, libraries and data read-only, `/nix/store` read-only, the casca socket,
+  and its own directory `<home>/state/<name>/` (read-write, its working directory, `tmp/` is
+  its `TMPDIR`). Always denied: the rest of the casca home (including `<home>/manifests/`),
+  the person's home, the shared temporary directories. Grants under the casca home other than
+  `<home>/<name>` and `<home>/state/<name>` are refused.
+- **Environment:** `CASCA_SOCKET`, `CASCA_AGENT`, `CASCA_HOME`, `PATH` (the directories of
+  `exec` entries first), `HOME`, `TMPDIR`, and nono's proxy variables when `network` is not
+  empty. Nothing else.
+- **Unconfined** runs only when the manifest says `unconfined` with a reason and the runtime
+  was started with `--allow-unconfined`; otherwise the start is refused. Ghostty's plugin is
+  unconfined: nono's base profile denies sending Apple Events, which it needs.
+- **Refusals** nono reports after a run become `runtime.denied` events and `sandbox.denied`
+  problems.
+
+Limits of what is enforced, measured with nono 0.84:
+
+| Field | Limit |
+|---|---|
+| `network` | by host only; a port is not enforced, so `host:port` is refused |
+| `keychain` | all or nothing: any entry makes the whole login keychain readable; casca's own manifests use none |
+| `exec` | not an allowlist: system programs and `/nix/store` stay runnable |
+| file access | refused file accesses are not reliably reported by nono; a missing `sandbox.denied` does not prove nothing was refused |
+
+## 12. Built and not built
 
 Built in the core and tested end to end (`crates/core/tests/agents.rs`, fake agents and
 plugins on the bare client): manifests, standing, ownership routing, the task lifecycle with
 all events, questions and answers, cancel, deadlines, token budgets, who may set budgets, the
 outlook rule, `done_when`, `start_when`, the approval hold, the effects table, visibility,
-`_meta.from`/`for` stamping, failure of tasks when an agent disconnects, caps.
+`_meta.from`/`for` stamping, failure of tasks when an agent disconnects, caps, the
+`agent.failed` and `sandbox.denied` problems.
 
-Worked on in parallel by other agents in this pass, not verified by these tests: the kit's
-`Agent` trait (`casca-plugin`), the CLI commands (`casca agents`, `tasks`, `ask`, `approve`,
-`deny`), the runtime crate. Not built: the nono sandbox, a
-model-backed agent, agent cards with knowledge indexes, input-approval for nodes in use.
+Built and tested: the kit's `Agent` trait, the CLI commands (`casca agents`, `tasks`, `ask`,
+`approve`, `deny`), the runtime with the nono sandbox (tmux, shell and the example agent run
+confined in its tests), the model adapter `casca-agent` with the tool bridge (tested with the
+scripted backend), the Claude Code and Codex backends' command lines, configuration and
+output parsing (with recorded output).
+
+Not verified: **no real model has run as a casca agent.** The agents' own CLI configuration
+directories are not signed in and no token has been given, so neither Claude Code nor Codex
+was run against a model. Not built: the operator, input-approval for nodes in use, an
+always-on start or restart policy for participants, a decided credential source.

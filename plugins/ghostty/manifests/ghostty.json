@@ -1,1 +1,2 @@
-{"name": "ghostty", "kind": "plugin", "role": "publishes Ghostty windows, tabs and terminals"}
+{"name": "ghostty", "kind": "plugin", "role": "publishes Ghostty windows, tabs and terminals",
+ "permissions": {"unconfined": {"reason": "drives Ghostty through osascript and Apple Events; not tested confined"}}}

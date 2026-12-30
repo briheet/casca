@@ -10,7 +10,7 @@ use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::Duration;
 
-use casca_proto::manifest::{Limits, Manifest, ManifestKind, Run};
+use casca_proto::manifest::{Limits, Manifest, ManifestKind};
 use casca_proto::methods::runtime::{
     FAILED_EVENT, RunState, Running, STARTED_EVENT, STOPPED_EVENT, USAGE_EVENT,
 };
@@ -19,7 +19,7 @@ use casca_proto::{Name, NodeId, RpcError, codes};
 use tokio::sync::{mpsc, watch};
 use tokio::time::Instant;
 
-use crate::launch::Launch;
+use crate::launch::{Denial, Findings, Launch, Launcher, Start};
 use crate::process::{AgentProcess, Exit, Setting};
 use crate::usage::UsageBook;
 
@@ -63,7 +63,30 @@ pub struct Report {
     pub kind: &'static str,
     pub running: Running,
     pub traces: Vec<Name>,
+    pub detail: Detail,
 }
+
+/// What a report says beyond the agent's state.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Detail {
+    None,
+    /// For `runtime.started`: which launcher, the policy file it enforces,
+    /// and why that launcher.
+    Launched {
+        launcher: Launcher,
+        policy: Option<PathBuf>,
+        note: String,
+    },
+    /// For `runtime.denied`: one access the sandbox refused.
+    Denied {
+        launcher: Launcher,
+        denial: Denial,
+    },
+}
+
+/// An access the sandbox refused the agent, as its launcher reported it
+/// after the run; the core records it as problem `sandbox.denied`.
+pub use casca_proto::methods::runtime::DENIED_EVENT;
 
 /// Why the runtime ends a process.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -103,10 +126,15 @@ impl Slot {
     }
 
     fn report(&self, kind: &'static str) -> Report {
+        self.report_with(kind, Detail::None)
+    }
+
+    fn report_with(&self, kind: &'static str, detail: Detail) -> Report {
         Report {
             kind,
             running: self.snapshot(),
             traces: self.trace.iter().chain(&self.task_trace).cloned().collect(),
+            detail,
         }
     }
 }
@@ -175,10 +203,12 @@ impl Supervisor {
         trace: Option<Name>,
     ) -> Result<Running, RpcError> {
         let run = match (&manifest.run, manifest.kind) {
-            (Some(run), ManifestKind::Agent | ManifestKind::Operator) => run.clone(),
+            (Some(run), ManifestKind::Agent | ManifestKind::Operator | ManifestKind::Plugin) => {
+                run.clone()
+            }
             _ => {
                 return Err(RpcError::invalid_params(format!(
-                    "{} is not an agent with `run` in its manifest",
+                    "{} is not an agent or plugin with `run` in its manifest",
                     manifest.name
                 )));
             }
@@ -223,33 +253,63 @@ impl Supervisor {
         }
         // In a task of its own, so that a caller that goes away mid-start
         // cannot leave a slot that never ends.
-        let launched = tokio::spawn(self.clone().launch(agent, run, stops, done_tx));
+        let start = Start {
+            name: agent,
+            manifest: manifest.clone(),
+            run,
+            home: self.inner.home.clone(),
+            socket: self.inner.socket.clone(),
+        };
+        let launched = tokio::spawn(self.clone().launch(start, stops, done_tx));
         launched.await.map_err(|_panicked| RpcError::internal())?
     }
 
-    /// Spawn the process of a reserved slot and hand it to its watcher.
+    /// Prepare and spawn the process of a reserved slot and hand it to its
+    /// watcher.
     async fn launch(
         self,
-        agent: Name,
-        run: Run,
+        start: Start,
         stops: mpsc::Receiver<Cause>,
         done: watch::Sender<bool>,
     ) -> Result<Running, RpcError> {
+        let agent = start.name.clone();
+        let limits = start.run.limits;
+        let supervisor = self.clone();
+        // The launcher reads and writes files: on a blocking thread.
+        let prepared = tokio::task::spawn_blocking(move || supervisor.inner.launch.prepare(&start))
+            .await
+            .unwrap_or_else(|_panicked| Err("its launcher panicked".into()));
         let setting = Setting {
             home: &self.inner.home,
             socket: &self.inner.socket,
             max_log_bytes: self.inner.caps.max_log_bytes,
             grace: self.inner.caps.grace,
         };
-        let spawned = AgentProcess::spawn(&*self.inner.launch, agent.as_str(), &run, setting).await;
+        let spawned = match prepared {
+            Ok(prepared) => {
+                let detail = Detail::Launched {
+                    launcher: prepared.launcher,
+                    policy: prepared.policy.clone(),
+                    note: prepared.note.clone(),
+                };
+                AgentProcess::spawn(prepared, agent.as_str(), setting)
+                    .await
+                    .map(|process| (process, detail))
+            }
+            Err(why) => Err(format!("not started: {why}")),
+        };
         let (report, process) = match spawned {
-            Ok(process) => {
+            Ok((process, detail)) => {
                 let report = self.update(&agent, |slot| {
                     slot.running.pid = Some(process.pid());
                     slot.started = Instant::now();
-                    slot.report(STARTED_EVENT)
+                    slot.report_with(STARTED_EVENT, detail.clone())
                 });
-                (report, Some(process))
+                let launcher = match detail {
+                    Detail::Launched { launcher, .. } => launcher,
+                    _ => Launcher::Direct,
+                };
+                (report, Some((process, launcher)))
             }
             Err(why) => {
                 let report = self.end(&agent, RunState::Failed, why, FAILED_EVENT, None);
@@ -261,10 +321,10 @@ impl Supervisor {
         // Sent before the watcher starts, so that `started` is logged before
         // any end.
         self.send(report).await;
-        if let Some(process) = process {
+        if let Some((process, launcher)) = process {
             tokio::spawn(
                 self.clone()
-                    .supervise(agent, process, run.limits, stops, done),
+                    .supervise(agent, process, launcher, limits, stops, done),
             );
         }
         running.ok_or_else(RpcError::internal)
@@ -315,6 +375,7 @@ impl Supervisor {
         self,
         agent: Name,
         mut process: AgentProcess,
+        launcher: Launcher,
         limits: Limits,
         mut stops: mpsc::Receiver<Cause>,
         done: watch::Sender<bool>,
@@ -388,10 +449,27 @@ impl Supervisor {
                 }
             }
         };
-        process.finish().await;
+        if let Some(findings) = process.finish().await {
+            self.report_denials(&agent, launcher, findings).await;
+        }
         let report = self.end(&agent, state, reason, kind, cause_trace);
         self.send(report).await;
         let _ = done.send(true);
+    }
+
+    /// One `runtime.denied` report for each access the launcher says it
+    /// refused, before the end is reported.
+    async fn report_denials(&self, agent: &Name, launcher: Launcher, findings: Box<dyn Findings>) {
+        // Reads the launcher's files: on a blocking thread.
+        let denials = tokio::task::spawn_blocking(move || findings.denials())
+            .await
+            .unwrap_or_default();
+        for denial in denials {
+            let report = self.update(agent, |slot| {
+                slot.report_with(DENIED_EVENT, Detail::Denied { launcher, denial })
+            });
+            self.send(report).await;
+        }
     }
 
     /// `exited with code 0` or `killed by signal 9 after a 5s grace`.

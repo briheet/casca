@@ -322,6 +322,7 @@ Each is reported by the event in parentheses, which carries it in the same trans
 | `manifest.rejected` | a manifest file was not loaded (`manifest.rejected`) |
 | `participant.rejected` | a `hello` contradicted its manifest or repeated a connected one (`client.rejected`) |
 | `agent.failed` | the runtime reported an agent start failure, unasked exit or limit stop (`runtime.failed` from a runtime-manifest participant) |
+| `sandbox.denied` | the sandbox refused a participant an access (`runtime.denied` from a runtime-manifest participant); subject the participant |
 | `plugin.unavailable` | a plugin said what it depends on cannot be reached: `event.emit` of kind `<id>.unavailable` from a `plugin`-kind client whose `hello` name is `<id>` or starts with `<id>.`; subject `<id>`, the event's summary |
 
 ## Manifests and standing
@@ -413,12 +414,23 @@ trace_id, waited_ms, left_ms}]}` (all for the person and operator, a caller's ow
 hold deadline (10 min, `HOLD_TIMEOUT`) passes fails with `-32008` `not approved within 600s`;
 one whose caller leaves fails too. Once allowed, the forwarded call has the normal 30 s. A
 caller must wait longer than the client library's default 35 s to see the outcome of a held
-call (`Client::with_request_timeout`).
+call (`Client::request_within`, or in the kit `Task::request_within` with
+`casca_plugin::HELD_CALL_TIMEOUT`, the hold plus 35 s). `Task::request(method, params)` is the
+untyped form of `Task::call`, for methods known only at run time.
 
 ## Runtime (`runtime@1`)
 
 Served by a runtime participant on its `self` node, not by the core: `runtime.start {node,
 agent}` and `runtime.stop {node, agent, reason?}` (act) return `{agent, state, pid?, wall_ms,
-usage, limits, reason}`; `runtime.list {node}` (read) returns `{agents}`. It sets `CASCA_SOCKET`
-and `CASCA_AGENT` for agents it starts and emits `runtime.started`, `runtime.stopped`,
-`runtime.usage`, `runtime.failed`.
+usage, limits, reason}`; `runtime.list {node}` (read) returns `{agents}`. `agent` may name an
+agent or a plugin whose manifest has `run`. It sets `CASCA_SOCKET`, `CASCA_AGENT` and
+`CASCA_HOME` for what it starts, runs it in the sandbox under the manifest's `permissions`
+([plugins.md](plugins.md), "Permissions"), and emits `runtime.started` (with `launcher`,
+`policy`, `note`), `runtime.stopped`, `runtime.usage`, `runtime.failed` and `runtime.denied`
+(`casca_proto::methods::runtime::DENIED_EVENT`; payload adds `denied: {access, target}`).
+
+Usage in `task.progress` and `task.result` may carry `unknown: {tokens, cached, cost, context}`
+(booleans, omitted when all false): the reporter could not measure those numbers, and the
+numbers given for them are 0, not estimates. Manifests may carry `methods` (patterns
+`iface.method` or `iface.*`, the methods a model-backed agent may call), `model {backend,
+model?, profile?, knowledge?}` (agents only) and `permissions`.

@@ -1,1 +1,2 @@
-{"name": "shell", "kind": "plugin", "role": "publishes live shell sessions and what ran in them"}
+{"name": "shell", "kind": "plugin", "role": "publishes live shell sessions and what ran in them",
+ "permissions": {"write": ["<home>/shell"], "exec": ["pgrep"]}}

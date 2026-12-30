@@ -43,7 +43,7 @@ pub(crate) const CALL_TIMEOUT: Duration = Duration::from_secs(30);
 /// Once allowed, the forwarded call gets [`CALL_TIMEOUT`] from then. A
 /// caller that waits must allow for this (the client library's default
 /// request timeout is 35 s; `Client::with_request_timeout` raises it).
-pub(crate) const HOLD_TIMEOUT: Duration = Duration::from_secs(10 * 60);
+pub(crate) const HOLD_TIMEOUT: Duration = casca_proto::methods::approval::HOLD_TIMEOUT;
 
 /// Most forwarded calls awaiting a response at once, daemon-wide. With the
 /// deadline above this bounds the table's memory.

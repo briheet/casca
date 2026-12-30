@@ -256,6 +256,7 @@ impl<A: Agent> AgentRunner<A> {
             context_used: a.context_used.max(b.context_used),
             context_limit: a.context_limit.max(b.context_limit),
             cost_usd: a.cost_usd + b.cost_usd,
+            unknown: a.unknown.either(b.unknown),
         }
     }
 

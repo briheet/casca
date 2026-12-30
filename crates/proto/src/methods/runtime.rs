@@ -23,6 +23,10 @@ pub const USAGE_EVENT: &str = "runtime.usage";
 /// it. From a participant with a runtime manifest the core records it as
 /// problem `agent.failed`, subject the agent's name.
 pub const FAILED_EVENT: &str = "runtime.failed";
+/// The sandbox refused something the participant tried (one per refusal
+/// nono reported). From a participant with a runtime manifest the core
+/// records it as problem `sandbox.denied`, subject the participant's name.
+pub const DENIED_EVENT: &str = "runtime.denied";
 
 #[derive(Debug)]
 pub struct V1;
@@ -66,7 +70,8 @@ impl Method for List {
 pub struct StartParams {
     /// The runtime's `self` node.
     pub node: NodeId,
-    /// The agent's manifest name; its manifest must have `run`.
+    /// The manifest name of the agent or plugin to start; its manifest
+    /// must have `run`.
     pub agent: Name,
 }
 

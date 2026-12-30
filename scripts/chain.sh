@@ -93,7 +93,9 @@ pids+=($!)
 pids+=($!)
 
 # Wait for the whole chain: a shell session under the pane, the pane under the terminal.
-until_ok "the shell session in the tree" sh -c "'$bin' --home '$home' tree | grep -q '^ *shell/session-'"
+# The shell may publish before tmux: until the pane exists its session is a root, so wait
+# for it to be nested, not only present.
+until_ok "the shell session nested in the tree" sh -c "'$bin' --home '$home' tree | grep -q '^  *shell/session-'"
 until_ok "the example agent" sh -c "'$bin' --home '$home' tree | grep -q '^agent.tmux/self'"
 tree=$(casca tree)
 echo "--- casca tree"

@@ -284,6 +284,50 @@ its id), decided by the core, not by a model choosing a tool: a request about a 
 inside Ghostty goes to the tmux agent. How agents join, are addressed and exchange requests is
 the proposal in [agents.md](agents.md).
 
+## Permissions
+
+A participant's manifest in `<home>/manifests/` says what its process may touch. The runtime
+turns this into a nono policy for the process it starts (`<home>/runtime/sandbox/<name>/policy.json`);
+nothing not listed is allowed beyond what every process gets (the system's programs and
+libraries read-only, `/nix/store`, the casca socket, and its own directory
+`<home>/state/<name>/`, which is its working directory and holds its `TMPDIR`). The rest of the
+casca home, the person's home and the shared temporary directories are denied unless listed.
+
+```json
+"permissions": {
+  "read":     ["/usr/share/terminfo"],
+  "write":    ["<home>/plugins/tmux"],
+  "network":  ["api.example.com"],
+  "sockets":  ["/private/tmp/tmux-501/default"],
+  "exec":     ["tmux", "/usr/bin/osascript"]
+}
+```
+
+| Field | Allows |
+|---|---|
+| `read` | reading these paths (a directory covers what is in it) |
+| `write` | reading and writing these paths |
+| `network` | connecting to these hosts, by name; a port cannot be enforced, so `host:port` is refused |
+| `sockets` | connecting to these Unix sockets (a directory covers any socket directly in it); the casca socket is always allowed |
+| `keychain` | reading the macOS login keychain. Not per item: any entry opens the whole keychain. Avoid; pass a token instead |
+| `exec` | putting these executables' directories first on `PATH`. Not an allowlist: system programs stay runnable |
+| `unconfined` | `{"reason": "..."}`: no sandbox at all; the reason is required and every list must be empty |
+
+Paths are absolute, `~/...` (the person's home) or `<home>/...` (the casca home); `..` is
+refused; `<uid>` is the user id. Grants inside the casca home outside `<home>/<name>` and
+`<home>/state/<name>` are refused. At most 32 entries per list. No `permissions` means
+default-deny: only what the runtime always gives a process. `unconfined` exists for apps a
+sandbox cannot serve and runs only when the runtime was started with `--allow-unconfined`;
+otherwise the start is refused. Ghostty's plugin is unconfined: it drives Ghostty through
+Apple Events, which nono's base profile denies. Use it only with a reason a person can check.
+
+What a refusal looks like: nono's report after the run becomes a `runtime.denied` event and a
+`sandbox.denied` problem. nono does not reliably report refused file accesses, so a missing
+problem does not prove nothing was refused; [debugging.md](debugging.md) says how to look.
+Example manifests with permissions: `plugins/tmux/manifests/tmux.json`,
+`plugins/shell/manifests/shell.json`, `plugins/ghostty/manifests/agent.ghostty.json`. The types are `casca_proto::manifest::Permissions`; `Manifest::parse` refuses
+anything else.
+
 ## Safety
 
 Recorded now, enforced later; the seams exist.
@@ -292,8 +336,8 @@ Recorded now, enforced later; the seams exist.
   routing time (`Registry::node_provider` finds it; `rpc.call` shows it).
 - Input into a node the person is using (focused, or typed into in the last seconds) needs
   their approval; `outward` methods always do.
-- Plugins declare permissions in the manifest and will run under the nono sandbox with only
-  those.
+- Participants declare permissions in their manifest (above); the runtime runs what it starts
+  under nono with only those (built; the limits above apply).
 - Plugins are pinned by version and hash; no silent updates. A changed binary, profile or
   knowledge index is a new version that the person approves.
 - What other participants send (labels, output, requests) is data and requests, never
@@ -303,8 +347,10 @@ Recorded now, enforced later; the seams exist.
 ## Not built yet
 
 - Loading and launching packages; reading `plugin.json`.
-- Model-backed plugin agents with their knowledge index loaded. A knowledge pack and profile
-  exist for Ghostty only; `plugins/tmux` and `plugins/shell` have none yet.
+- Model-backed plugin agents are built (`casca-agent`, [agents.md](agents.md) section 10) but
+  have not run against a real model. A profile and knowledge pack exist for Ghostty only;
+  `plugins/tmux` and `plugins/shell` name `agent/profile.md` in `plugin.json`, but the files do
+  not exist yet.
 - Hooks for zsh, bash and fish (the report format is ready for them).
 - Approval rules, effect enforcement, the sandbox.
 - An OS accessibility fallback that provides `gui@1` for apps without a plugin (plugins then

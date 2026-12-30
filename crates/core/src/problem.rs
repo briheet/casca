@@ -56,6 +56,9 @@ pub(crate) enum ProblemKind {
     /// A plugin said what it depends on cannot be reached
     /// (`<plugin>.unavailable`).
     PluginUnavailable,
+    /// The sandbox refused a started participant something its manifest
+    /// does not grant (`runtime.denied`).
+    SandboxDenied,
 }
 
 impl ProblemKind {
@@ -84,6 +87,7 @@ impl ProblemKind {
             ProblemKind::ParticipantRejected => "participant.rejected",
             ProblemKind::AgentFailed => "agent.failed",
             ProblemKind::PluginUnavailable => "plugin.unavailable",
+            ProblemKind::SandboxDenied => "sandbox.denied",
         }
     }
 }

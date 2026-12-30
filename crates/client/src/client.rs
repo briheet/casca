@@ -174,6 +174,18 @@ impl Client {
     /// Untyped request, for methods not known at compile time. `Value::Null`
     /// params are sent as absent.
     pub async fn request(&self, method: &str, params: Value) -> Result<Value, Error> {
+        self.request_within(method, params, self.request_timeout)
+            .await
+    }
+
+    /// `request` with its own timeout instead of the client's: for a call
+    /// the core may hold for approval (`casca_proto::methods::approval::HOLD_TIMEOUT`).
+    pub async fn request_within(
+        &self,
+        method: &str,
+        params: Value,
+        timeout: Duration,
+    ) -> Result<Value, Error> {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let mut waiter = self.pending.register(id)?;
         let params = (!params.is_null()).then_some(params);
@@ -183,7 +195,7 @@ impl Client {
             params,
         })
         .await?;
-        match tokio::time::timeout(self.request_timeout, &mut waiter.reply).await {
+        match tokio::time::timeout(timeout, &mut waiter.reply).await {
             Ok(Ok(result)) => result.map_err(Error::Rpc),
             // The sender was dropped: the connection closed before a response.
             Ok(Err(_dropped)) => Err(Error::Closed),

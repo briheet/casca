@@ -313,7 +313,8 @@ async fn the_agent_sees_only_the_listed_environment_and_its_output_is_logged() {
         "CASCA_SOCKET={}",
         f.home.path().join("casca.sock").display()
     );
-    assert_eq!(lines, ["CASCA_AGENT=env", socket.as_str()]);
+    let home = format!("CASCA_HOME={}", f.home.path().display());
+    assert_eq!(lines, ["CASCA_AGENT=env", home.as_str(), socket.as_str()]);
 }
 
 #[tokio::test]

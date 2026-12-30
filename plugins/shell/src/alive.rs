@@ -1,36 +1,45 @@
-//! Which shells still run: one `ps` for all of them. A pid counts as alive
-//! only if its command is still that shell (a reused pid is not).
+//! Which shells still run: one `pgrep -l -x <shell>` per shell name. A pid
+//! counts as alive only if it still runs a program of that name (a reused
+//! pid is not). `pgrep`, not `ps`: `/bin/ps` is setuid and cannot run in
+//! the sandbox; `pgrep` can, and lists other processes.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::io;
 use std::time::Duration;
 
 use tokio::process::Command;
 
-/// How long one `ps` may take.
-pub const PS_TIMEOUT: Duration = Duration::from_secs(2);
-/// Most bytes of `ps` output read.
-pub const MAX_PS_BYTES: usize = 64 * 1024;
+/// How long one `pgrep` may take.
+pub const PGREP_TIMEOUT: Duration = Duration::from_secs(2);
+/// Most bytes of `pgrep` output read.
+pub const MAX_PGREP_BYTES: usize = 256 * 1024;
 
-/// The `(pid, shell)` pairs of `shells` that are still running.
+/// The pids of `shells` (`(pid, shell name)`) that are still running.
 pub async fn alive(shells: &[(u32, String)]) -> io::Result<HashSet<u32>> {
-    if shells.is_empty() {
-        return Ok(HashSet::new());
+    let names: BTreeSet<&str> = shells.iter().map(|(_, name)| name.as_str()).collect();
+    let mut running = HashSet::new();
+    for name in names {
+        let mut pgrep = Command::new("pgrep");
+        pgrep.args(["-l", "-x", name]).kill_on_drop(true);
+        let output = tokio::time::timeout(PGREP_TIMEOUT, pgrep.output())
+            .await
+            .map_err(|_elapsed| {
+                io::Error::new(io::ErrorKind::TimedOut, "pgrep did not answer")
+            })??;
+        // Exit 1: no process of that name; 2 and up: pgrep failed.
+        if output.status.code().is_none_or(|code| code > 1) {
+            return Err(io::Error::other(format!("pgrep failed: {}", output.status)));
+        }
+        let text = output
+            .stdout
+            .get(..MAX_PGREP_BYTES)
+            .unwrap_or(&output.stdout);
+        running.extend(
+            parse(&String::from_utf8_lossy(text))
+                .into_iter()
+                .filter(|(_, found)| found == name),
+        );
     }
-    let pids = shells
-        .iter()
-        .map(|(pid, _)| pid.to_string())
-        .collect::<Vec<_>>()
-        .join(",");
-    let mut ps = Command::new("ps");
-    ps.args(["-o", "pid=,comm=", "-p", &pids])
-        .kill_on_drop(true);
-    let output = tokio::time::timeout(PS_TIMEOUT, ps.output())
-        .await
-        .map_err(|_elapsed| io::Error::new(io::ErrorKind::TimedOut, "ps did not answer"))??;
-    // `ps` exits 1 when some pid is gone; what it printed is still right.
-    let text = output.stdout.get(..MAX_PS_BYTES).unwrap_or(&output.stdout);
-    let running = parse(&String::from_utf8_lossy(text));
     Ok(shells
         .iter()
         .filter(|(pid, shell)| running.iter().any(|(p, c)| p == pid && c == shell))
@@ -38,14 +47,12 @@ pub async fn alive(shells: &[(u32, String)]) -> io::Result<HashSet<u32>> {
         .collect())
 }
 
-/// `ps -o pid=,comm=` lines as `(pid, command name)`: the last path part,
-/// without the leading `-` of a login shell.
+/// `pgrep -l` lines as `(pid, process name)`.
 fn parse(text: &str) -> Vec<(u32, String)> {
     text.lines()
         .filter_map(|line| {
-            let (pid, command) = line.trim().split_once(char::is_whitespace)?;
-            let name = command.trim().rsplit('/').next()?.trim_start_matches('-');
-            Some((pid.parse().ok()?, name.to_owned()))
+            let (pid, name) = line.trim().split_once(char::is_whitespace)?;
+            Some((pid.parse().ok()?, name.trim().to_owned()))
         })
         .collect()
 }
@@ -55,8 +62,8 @@ mod tests {
     use super::*;
 
     #[test]
-    fn parses_ps_output() {
-        let text = "  123 /etc/profiles/per-user/me/bin/nu\n 45 -zsh\n 6 fish\nbad\n";
+    fn parses_pgrep_output() {
+        let text = "123 nu\n 45 zsh\nbad\n6 fish\n";
         assert_eq!(
             parse(text),
             [
@@ -68,20 +75,34 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn this_process_is_alive_under_its_own_name_only() {
-        let me = std::process::id();
-        let name = std::env::current_exe()
-            .ok()
-            .and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned()))
-            .expect("exe name");
-        let found = alive(&[(me, name)]).await.expect("ps");
-        assert_eq!(found, HashSet::from([me]));
-        let renamed = alive(&[(me, "nu".into())]).await.expect("ps");
+    async fn a_running_process_is_alive_under_its_own_name_only() {
+        let mut child = Command::new("/bin/sleep")
+            .arg("30")
+            .kill_on_drop(true)
+            .spawn()
+            .expect("spawn sleep");
+        let pid = child.id().expect("pid");
+        // Right after the fork the child may not have become `sleep` yet.
+        let found = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let found = alive(&[(pid, "sleep".into())]).await.expect("pgrep");
+                if !found.is_empty() {
+                    return found;
+                }
+                tokio::time::sleep(Duration::from_millis(20)).await;
+            }
+        })
+        .await
+        .expect("sleep is seen running");
+        assert_eq!(found, HashSet::from([pid]));
+        let renamed = alive(&[(pid, "nu".into())]).await.expect("pgrep");
         assert!(
             renamed.is_empty(),
-            "a pid running another command is not that shell"
+            "a pid running another program is not that shell"
         );
-        let gone = alive(&[(u32::MAX - 1, "nu".into())]).await.expect("ps");
+        child.kill().await.expect("kill");
+        let _ = child.wait().await;
+        let gone = alive(&[(pid, "sleep".into())]).await.expect("pgrep");
         assert!(gone.is_empty());
     }
 }

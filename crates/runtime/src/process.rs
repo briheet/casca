@@ -10,15 +10,17 @@ use std::path::Path;
 use std::process::{ExitStatus, Stdio};
 use std::time::Duration;
 
-use casca_proto::manifest::{AGENT_ENV, Run, SOCKET_ENV};
+use casca_proto::manifest::{AGENT_ENV, SOCKET_ENV};
 use tokio::process::Child;
 use tokio::task::JoinHandle;
 
 use crate::group::{ProcessGroup, Signal};
-use crate::launch::Launch;
+use crate::launch::{Findings, Prepared};
 use crate::output::AgentLog;
 use crate::watchdog::Watchdog;
 
+/// The casca home, for a participant that expands `<home>/...` paths.
+pub const HOME_ENV: &str = "CASCA_HOME";
 /// The agents' working directory, under the casca home.
 pub const WORK_DIR: &str = "runtime";
 /// How long output still in the pipe is copied after the group has ended.
@@ -39,6 +41,7 @@ pub(crate) struct AgentProcess {
     group: ProcessGroup,
     watchdog: Watchdog,
     copier: JoinHandle<()>,
+    findings: Option<Box<dyn Findings>>,
 }
 
 /// How a process ended, for people: `exited with code 3`.
@@ -63,14 +66,21 @@ impl fmt::Display for Exit {
 }
 
 impl AgentProcess {
-    /// Start `agent` from `run`. The error is one line, for the report.
+    /// Start `agent` as prepared by its launcher. The error is one line,
+    /// for the report.
     pub(crate) async fn spawn(
-        launch: &dyn Launch,
+        prepared: Prepared,
         agent: &str,
-        run: &Run,
         setting: Setting<'_>,
     ) -> Result<AgentProcess, String> {
-        let mut command = launch.command(run);
+        let Prepared {
+            mut command,
+            env,
+            cwd,
+            stderr,
+            findings,
+            ..
+        } = prepared;
         let program = Path::new(command.get_program()).to_owned();
         if !program.is_absolute() {
             return Err(format!(
@@ -78,19 +88,41 @@ impl AgentProcess {
                 program.display()
             ));
         }
+        // The launcher's own standard error, apart from the agent's log.
+        let own_stderr = match stderr {
+            Some(path) => Some(
+                tokio::fs::OpenOptions::new()
+                    .write(true)
+                    .create(true)
+                    .truncate(true)
+                    .mode(0o600)
+                    .open(&path)
+                    .await
+                    .map_err(|e| format!("cannot open {}: {e}", path.display()))?
+                    .into_std()
+                    .await,
+            ),
+            None => None,
+        };
         let capture = AgentLog::capture(setting.home, agent, setting.max_log_bytes)
             .await
             .map_err(|e| format!("cannot open its log: {e}"))?;
-        // Only the listed environment: the socket and the agent's name.
+        // Only the listed environment: the launcher's, the socket, the home
+        // and the agent's name.
         command
             .env_clear()
+            .envs(env)
             .env(SOCKET_ENV, setting.socket)
+            .env(HOME_ENV, setting.home)
             .env(AGENT_ENV, agent)
-            .current_dir(setting.home.join(WORK_DIR))
+            .current_dir(cwd)
             .process_group(0)
             .stdin(Stdio::null())
-            .stdout(capture.stdout)
-            .stderr(capture.stderr);
+            .stdout(capture.stdout);
+        match own_stderr {
+            Some(file) => command.stderr(file),
+            None => command.stderr(capture.stderr),
+        };
         let mut command = tokio::process::Command::from(command);
         command.kill_on_drop(true);
         let child = command
@@ -121,6 +153,7 @@ impl AgentProcess {
             group,
             watchdog,
             copier: capture.copier,
+            findings,
         })
     }
 
@@ -149,8 +182,9 @@ impl AgentProcess {
     }
 
     /// After the first process ended: KILL what is left of its group (its
-    /// children), end the watchdog, and let the log catch up.
-    pub(crate) async fn finish(self) {
+    /// children), end the watchdog, and let the log catch up. Gives what
+    /// its launcher can tell about the run.
+    pub(crate) async fn finish(self) -> Option<Box<dyn Findings>> {
         self.group.signal(Signal::Kill).await;
         self.watchdog.disarm().await;
         let mut copier = self.copier;
@@ -158,5 +192,6 @@ impl AgentProcess {
             // A process outside the group still holds the pipe.
             copier.abort();
         }
+        self.findings
     }
 }

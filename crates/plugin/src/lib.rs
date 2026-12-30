@@ -32,7 +32,7 @@ use tokio::task::JoinSet;
 pub use agent::{Agent, AgentRunner, Outcome};
 pub use casca_proto as proto;
 pub use casca_proto::{Effect, Interface, Name, Node, RpcError as Refusal};
-pub use task::Task;
+pub use task::{HELD_CALL_TIMEOUT, Task};
 
 /// What a handler returns: `Box::pin(async move { ... })`.
 pub type Answer<'a, T> = Pin<Box<dyn Future<Output = Result<T, RpcError>> + Send + 'a>>;
