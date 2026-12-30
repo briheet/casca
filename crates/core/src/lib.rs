@@ -7,14 +7,17 @@ mod connection;
 mod crash;
 mod daemon;
 mod log;
+mod manifests;
+mod nodes;
 mod outbox;
 mod problem;
 mod registry;
 mod router;
 mod services;
 mod store;
+mod tasks;
 
 pub use bridge::LogBridge;
 pub use crash::{CRASH_FILE, Crash};
-pub use daemon::{DB_FILE, Daemon, SOCKET_FILE};
+pub use daemon::{DB_FILE, Daemon, MAX_SOCKET_PATH_BYTES, SOCKET_FILE};
 pub use store::{Health, Store};

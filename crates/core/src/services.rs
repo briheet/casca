@@ -14,6 +14,8 @@ use crate::outbox::Outbox;
 
 pub(crate) mod debug;
 pub(crate) mod event;
+pub(crate) mod manifest;
+pub(crate) mod node;
 pub(crate) mod session;
 
 /// The connection a call came from.
@@ -61,6 +63,19 @@ impl Reply {
             result,
             follow_up: None,
         })
+    }
+}
+
+impl Reply {
+    /// This reply if its JSON is at most `max` bytes, else `LIMIT_EXCEEDED`:
+    /// the guarantee behind a result's byte cap (LOG-6).
+    pub(crate) fn within(self, max: usize) -> Result<Reply, RpcError> {
+        let bytes = serde_json::to_vec(&self.result).map_err(internal)?.len();
+        if bytes > max {
+            let message = format!("result of {bytes} bytes is over the {max}-byte cap");
+            return Err(RpcError::new(casca_proto::codes::LIMIT_EXCEEDED, message));
+        }
+        Ok(self)
     }
 }
 

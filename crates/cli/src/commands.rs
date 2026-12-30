@@ -271,7 +271,7 @@ impl Run for Call {
 
 /// Print a result that may span several lines, each escaped (SEC-8). A
 /// free function: the debug commands that share it have no common type.
-fn print_lines(text: impl Display) -> Result<()> {
+pub(crate) fn print_lines(text: impl Display) -> Result<()> {
     let mut out = Output::stdout();
     for line in text.to_string().lines() {
         out.line(Escaped(line))?;
@@ -300,6 +300,31 @@ impl Run for Problems {
         };
         let result = client.call::<debug::Problems>(&params).await;
         print_lines(result.context("calling debug.problems")?)
+    }
+}
+
+/// `casca tree`: the merged node tree of the connected plugins.
+#[derive(clap::Args)]
+pub(crate) struct Tree {
+    /// Start at this node (`<plugin>/<local id>`) instead of the top
+    root: Option<casca_proto::NodeId>,
+    /// Levels below the start (at most 16)
+    #[arg(long)]
+    depth: Option<usize>,
+}
+
+impl Run for Tree {
+    async fn run(self, ctx: &Context) -> Result<()> {
+        let (client, _incoming) = ctx.connect().await?;
+        let params = casca_proto::methods::node::TreeParams {
+            root: self.root,
+            depth: self.depth,
+            format: Format::Text,
+        };
+        let result = client
+            .call::<casca_proto::methods::node::Tree>(&params)
+            .await;
+        print_lines(result.context("calling node.tree")?)
     }
 }
 

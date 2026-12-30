@@ -8,13 +8,14 @@ These rules let a reviewer check structure: where code lives, what each part may
 
 The project owner took these decisions. The rules below enforce them. Where a source disagrees with one, the disagreement is stated in [Conflicts with sources](#conflicts-with-sources).
 
-1. **Crates:** `casca-proto` holds the wire contract only. `casca-client` is the async client library. `casca-core` is the daemon library. `casca` is the CLI binary.
-2. **Dependency direction:** `proto <- client <- cli` and `proto <- core <- cli`. `core` uses `client` only as a dev-dependency, for tests.
+1. **Crates:** `casca-proto` holds the wire contract only. `casca-client` is the async client library. `casca-plugin` is the plugin kit (docs/plugins.md). `casca-core` is the daemon library. `casca` is the CLI binary.
+2. **Dependency direction:** `proto <- client <- cli`, `proto <- client <- plugin` and `proto <- core <- cli`. `core` uses `client` and `plugin` only as dev-dependencies, for tests.
 3. **One concern per module, findable by file name.** `main.rs` only parses arguments and dispatches. CLI argument structs, command implementations and rendering are in separate modules. Wire types are separate from framing, and wire types are grouped per method namespace.
 4. **Traits mark real seams only:**
    - `Method` ties a protocol method's name to its params type and its result type.
    - `Store` (a concrete type, not a trait) is storage; there is no `EventStore` trait.
    - `Service` is an in-process provider of one method namespace. Future notification, terminal and knowledge components plug in here.
+   - `Plugin`, and one trait per standard interface (`Gui`, `Terminal`), in `casca-plugin`: what a plugin author implements. Each has implementations outside this repository (one plugin per app; docs/plugins.md).
 
    Stream handling is generic over `AsyncRead + AsyncWrite`, not tied to Unix sockets.
 5. **A trait needs a plausible second implementation or a testing benefit.** No speculative traits, no "Manager" types, no builders for their own sake.
@@ -119,7 +120,7 @@ Behaviour lives on the type it belongs to; a free function needs a stated reason
 ## Traits and abstractions
 
 **ABS-1** `[J]` must-fix
-A new trait is one of the listed seams (`Method`, `Service`), or its doc comment names one of three things: the second implementation, which exists or is planned in `docs/`; the test it makes possible that a concrete type would not allow; or, for a private trait, the contract that several types in the same crate share (for example the CLI's `Run`, one per command; owner decision, second review).
+A new trait is one of the listed seams (`Method`, `Service`, `Spec`, the `casca-plugin` traits), or its doc comment names one of three things: the second implementation, which exists or is planned in `docs/`; the test it makes possible that a concrete type would not allow; or, for a private trait, the contract that several types in the same crate share (for example the CLI's `Run`, one per command; owner decision, second review).
 *Why:* this is decision 5 in a form a reviewer can check. A trait with one implementation and no named reason is indirection with no benefit.
 *Source:* project decision; [ms-ux] (M-DI-HIERARCHY)
 

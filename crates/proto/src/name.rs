@@ -65,6 +65,14 @@ impl Deref for Name {
     }
 }
 
+/// Names hash and compare as their text, so maps keyed by `Name` are
+/// searched with a `&str`.
+impl std::borrow::Borrow<str> for Name {
+    fn borrow(&self) -> &str {
+        &self.0
+    }
+}
+
 impl TryFrom<String> for Name {
     type Error = InvalidName;
     fn try_from(name: String) -> Result<Name, InvalidName> {

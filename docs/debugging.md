@@ -15,7 +15,14 @@ behind each command and their caps are in [protocol.md](protocol.md#debug-method
    `show` prints at most 4096 bytes of payload with a marker; `--full` prints all of it.
    `debug.payload` takes a JSON pointer and cuts long payloads with a marker.
 5. `casca search <words>`: the newest events whose kind, actor or summary has the words.
-6. The daemon's stderr (`CASCA_LOG=debug` for more), then `casca tail`.
+6. For plugins: `casca tree` (the merged node tree) and `casca tail --kind node.` (tree
+   changes); node calls fail and trace like any routed call. See [plugins.md](plugins.md).
+7. For agents and tasks: `casca tasks` (open tasks, their state, budget, usage, outlook and
+   open question), then `casca trace <trace>` of the task: every step from `task.created` to
+   `task.result` is in it, with who took it. `casca agents` shows which manifests loaded and
+   which agents are connected; a held call shows as `approval.requested` in its trace and in
+   `approval.list`.
+8. The daemon's stderr (`CASCA_LOG=debug` for more), then `casca tail`.
 
 Agents use the same views through `debug.*` calls; with `"format": "text"` they get the
 lines the CLI prints.
@@ -75,6 +82,13 @@ and what they provide. The fix is to start the adapter. The daemon was then kill
 | `shutdown.unclean` | the previous run ended without `core.stopped` | crash file, stderr |
 | `panic` | the previous run panicked | the archived crash file |
 | `log.error` | the daemon logged an error | the `log.error` event |
+| `call.denied` | an `outward` call was denied, or nobody decided within 30 s | its trace: `approval.requested`, then the `rpc.result` |
+| `task.failed` | a task ended `failed`/`cannot_reach`: the agent refused, failed, or disconnected (the summary has its last progress) | the task's trace; the agent's stderr |
+| `task.out_of_budget` | a task passed its deadline or tokens | the trace: the last `task.progress` |
+| `task.outlook_missing` | a quarter of a task's budget passed with no outlook | the agent |
+| `manifest.rejected` | a manifest file was not loaded; the summary names the file and why | `<home>/manifests/` |
+| `participant.rejected` | a `hello` used a manifest's name with the wrong kind, or twice | the summary |
+| `agent.failed` | the runtime reported an agent that did not start, exited unasked, or hit a limit | the runtime's events in that trace |
 
 A repeat of the same kind and subject raises the count of one entry.
 

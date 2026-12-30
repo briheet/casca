@@ -1,5 +1,8 @@
-//! Trace context: the `_meta` object a request's params may carry.
-//! Must not know how trace ids are generated or logged.
+//! Call context: the `_meta` object a request's params may carry. The
+//! trace fields come from the caller; `from` and `for` are written by the
+//! core on every call it forwards and replace whatever the caller sent, so
+//! a receiver can trust them. Must not know how trace ids are generated or
+//! logged.
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
@@ -16,6 +19,13 @@ pub struct Meta {
     pub trace_id: Option<Name>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent_id: Option<i64>,
+    /// Who asks: the caller's actor (`<name>#<id>`). Set by the core.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<String>,
+    /// On whose behalf: the actor at the start of the chain of tasks this
+    /// call belongs to, or the caller itself. Set by the core.
+    #[serde(default, rename = "for", skip_serializing_if = "Option::is_none")]
+    pub on_behalf_of: Option<String>,
 }
 
 impl Meta {
@@ -54,17 +64,21 @@ mod tests {
             meta,
             Meta {
                 trace_id: Some(Name::new("abc").unwrap()),
-                parent_id: Some(4)
+                parent_id: Some(4),
+                ..Meta::default()
             }
         );
         Meta {
             trace_id: Some(Name::new("def").unwrap()),
             parent_id: Some(9),
+            from: Some("agent.a#3".into()),
+            on_behalf_of: Some("casca#1".into()),
         }
         .write_to(&mut params);
         assert_eq!(
             Value::Object(params),
-            json!({"x": 1, "_meta": {"trace_id": "def", "parent_id": 9}})
+            json!({"x": 1, "_meta": {"trace_id": "def", "parent_id": 9,
+                "from": "agent.a#3", "for": "casca#1"}})
         );
         for bad in [
             json!({"_meta": "nope"}),

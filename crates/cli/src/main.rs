@@ -1,6 +1,7 @@
 //! `casca`: the daemon and its command-line client. This file only parses
 //! arguments, dispatches to a command, and turns its result into an exit code.
 
+mod agents;
 mod cli;
 mod commands;
 mod context;

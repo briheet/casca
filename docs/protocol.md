@@ -1,4 +1,7 @@
-# Casca protocol (version 1)
+# Casca protocol (version 2)
+
+Version 2: `_meta.from` and `_meta.for` are set by the core; a `hello` name that matches a
+manifest gets its standing; the agent exchange, approvals and visibility below.
 
 ## Transport and framing
 
@@ -140,11 +143,21 @@ unchanged.
 Any request whose method is not built in is treated as `<capability>.<name>`,
 split at the first `.`:
 
-1. No `.`, an empty part, or capability `event` or `debug` (reserved): `-32601`.
+1. No `.`, an empty part, or capability `event`, `debug`, `node`, `manifest`, `agent`, `task`
+   or `approval` (reserved): `-32601`. `agent.ask`, `agent.list`, `task.*` and `approval.*` are
+   served by the core ([The agent exchange](#the-agent-exchange)); other `agent.*` methods are
+   node-addressed to the agent.
 2. `params` must be an object or absent, else `-32602`.
-3. The provider is the connected client whose `hello` registered
-   `<capability>` (there is at most one). None: `-32001`.
-4. If that provider's `methods` list is non-empty and lacks `<name>`: `-32601`.
+3. If `params.node` is present the call is **node-addressed** (see [Nodes](#nodes-and-plugins)):
+   the provider is the plugin that published that node, and the node must declare interface
+   `<capability>` with method `<name>`. Bad id: `-32602`; node not in the tree: `-32006`;
+   method not declared on the node: `-32601`. A node the caller may not see (an agent outside
+   its scope) is `-32006` too. The `rpc.call` summary names the method's effect:
+   `<method> -> <plugin> (<effect>)`. A call whose effect is `outward` is **held** until the
+   person or the operator decides (see [Approvals](#approvals)).
+4. Otherwise the provider is the connected client whose `hello` registered
+   `<capability>` (there is at most one). None: `-32001`. If that provider's `methods` list
+   is non-empty and lacks `<name>`: `-32601`.
 5. The core forwards a request to the provider with the same method (full
    name), its own request id, and the caller's params with `_meta` replaced
    (see below).
@@ -152,8 +165,9 @@ split at the first `.`:
    `result` or `error` unchanged to the caller under the caller's original id.
 7. If the provider disconnects first, the caller gets `-32002`.
 
-8. No answer after 30 s (checked every second): the caller gets `-32003`; a later answer is
-   ignored. Only the provider a call was forwarded to can answer it.
+8. No answer after 30 s (checked every 250 ms): the caller gets `-32003`; a later answer is
+   ignored. Only the provider a call was forwarded to can answer it. A held call waits up to
+   10 min for a decision instead (undecided: `-32008`); once allowed it has 30 s.
 9. Provider's queue full (256), or 1024 calls pending in the core: the caller gets `-32004`.
 
 Every routed request (steps 2-9) is logged as an `rpc.call` event, then an `rpc.result` event
@@ -163,12 +177,50 @@ A notification for a built-in method is executed and its result or error discard
 no event stream. Other notifications are not routed. Requests of one connection are served in
 the order sent.
 
+## Nodes and plugins
+
+A plugin is a client that says `hello` (any kind; the kit uses `plugin`; plugin id `task` is the
+core's) and publishes its
+tree with `node.publish`. Its plugin id is its `hello` name. docs/plugins.md has the model.
+
+| Method | Params | Result | Caps |
+|---|---|---|---|
+| `node.publish` | `{roots: [node]}`: the whole tree, replacing the last one | `{nodes}` | 1000 nodes, depth 8, label 200 bytes, 8 interfaces per node, 32 methods per interface |
+| `node.tree` | `{root?, depth?, format?}` | `{nodes: [{depth, id, kind, label, interfaces, mount?}], more}` in tree order | 200 nodes, depth 16, 96 KiB (JSON is cut to fit and `more` set) |
+
+- A node: `{id, kind, label?, interfaces?: [{name, version, methods: [{name, effect}]}], mount?,
+  attach?, children?}`. `id` and `kind` are names; local ids are unique within the plugin.
+  `effect` is `read`, `act` or `outward`. `mount` and `attach` keys are 1-128 bytes without
+  control characters; `attach` is allowed on roots only.
+- A global node id is `<plugin>/<local id>`. A node with `mount: K` has as further children
+  every root, of any plugin, with `attach: K` (by client id, then publication order). A root
+  whose key no node mounts is listed at the top. Each node is listed once (no cycles).
+- Only one connected client may publish a given plugin id (`-32005`). A plugin's nodes are
+  removed when it disconnects; its pending calls fail as for any provider (`-32002`).
+- Every change of a plugin's tree, including its removal, is logged as a `node.changed`
+  event (actor: the plugin) with summary `<plugin>: <a> added, <r> removed, <c> changed` and
+  payload `{plugin, added, removed, changed, more}` (local ids, at most 20 per list; `more`
+  if a list was cut). Watch the tree with `event.subscribe` and kind prefix `node.`.
+- Standard interfaces: `gui@1` (`gui.focus`, `gui.invoke {action}`, `gui.close`) and
+  `terminal@1` (`terminal.open {place?, directory?, command?}` -> `{node}`,
+  `terminal.send_text {text}`, `terminal.send_keys {keys}`, `terminal.commands {limit?}`,
+  `terminal.output {command?, start?, max_bytes?}`, `terminal.search {text, limit?}`); every
+  call carries `node`. Their types are in `casca-proto` (`methods::gui`, `methods::terminal`).
+  Also standard: `agent@1`, `task@1`, `runtime@1`. For a standard interface the effect of each
+  method is fixed by `casca_proto::methods::STANDARD`; a node that declares another version,
+  an unknown method or another effect for one is refused by `node.publish` (`-32602`).
+  `commands` and `search` return at most 50 entries; `output` 4096 bytes by default and 65536
+  at most (enforced by the plugin kit, not the core).
+
 ## Trace context (`_meta`)
 
 A routed request's params may carry `"_meta": {"trace_id"?, "parent_id"?}`.
 
 - The core logs an `rpc.call` event with that trace id and parent (normal trace rules if absent).
-- The forwarded `_meta` is `{"trace_id": <trace of the call>, "parent_id": <id of the rpc.call event>}`.
+- The forwarded `_meta` is `{"trace_id": <trace of the call>, "parent_id": <id of the rpc.call
+  event>, "from": <caller's actor>, "for": <actor at the start of the task chain>}`. `from`
+  and `for` sent by the caller are replaced, never read. `for` is the `for` of the open task
+  the caller does on that trace, else the caller itself.
 - A provider links its work to the call by passing these to `event.emit`, or as `_meta` on its own calls.
 
 ## Error codes
@@ -184,7 +236,11 @@ A routed request's params may carry `"_meta": {"trace_id"?, "parent_id"?}`.
 | -32002 | PROVIDER_GONE: provider disconnected during a pending call |
 | -32003 | CALL_TIMEOUT: provider did not answer a routed call in time |
 | -32004 | LIMIT_EXCEEDED: a documented limit was reached             |
-| -32005 | CAPABILITY_TAKEN: `hello` claimed a capability already held |
+| -32005 | CAPABILITY_TAKEN: `hello` claimed a capability already held, or `node.publish` a plugin id another client publishes |
+| -32006 | NO_NODE: the node is not in the tree (gone, or never published), or not visible to the caller; list the tree again |
+| -32007 | NOT_ALLOWED: the caller's standing does not allow it (budgets, approvals, steering another's task, `debug.*` for an agent, a refused `hello`) |
+| -32008 | DENIED: an `outward` call was denied, or not decided within its 30 s |
+| -32009 | TASK_ENDED: the task has ended; stop working on it |
 
 Errors returned by a provider are relayed as-is, with the provider's own code.
 
@@ -208,7 +264,7 @@ Payloads are stored once per distinct content and returned only by `event.get`.
 
 | Kind                  | Actor              | Summary / payload                                   |
 |-----------------------|--------------------|-----------------------------------------------------|
-| `core.started`        | `core`             | `casca <version> rev <rev> (<rustc>) protocol 1 pid <pid>`; payload = the `build` of `status` |
+| `core.started`        | `core`             | `casca <version> rev <rev> (<rustc>) protocol 2 pid <pid>`; payload = the `build` of `status` |
 | `core.stopped`        | `core`             | `uptime <n>s`                                       |
 | `core.unclean`        | `core`             | the previous run ended without `core.stopped`; parent = its `core.started` |
 | `core.crashed`        | `core`             | `previous run panicked: <first line of the crash file>`; payload = `{report, file}` |
@@ -221,7 +277,13 @@ Payloads are stored once per distinct content and returned only by `event.get`.
 | `log.warn`, `log.error` | `core`           | the daemon's own `tracing` warnings and errors, with the fields of their spans; at most 20 per second for each level |
 | `client.connected`    | the client         | `<kind> <version> [<capabilities>]`; on first `hello`, not for kind `cli` |
 | `client.disconnected` | the client         | `<kind>: <reason>`; if `client.connected` was logged, or the disconnect is a problem |
-| `client.rejected`     | the client         | `capability <name> is held by <holder>` (refused `hello`) |
+| `client.rejected`     | the client         | `capability <name> is held by <holder>`, or why its manifest refused it (refused `hello`) |
+| `manifest.loaded`     | `core`             | `<start\|reload>: <n> manifests [<names>], <r> rejected` |
+| `manifest.rejected`   | `core`             | `manifest <file>: <why>` |
+| `task.created` ... `task.result` | see [The agent exchange](#the-agent-exchange) | |
+| `approval.requested`  | `core`             | `approval <id>: <method> on <node> (outward) by <caller> for <for>; ...`; in the call's trace, parent = its `rpc.call` |
+| `approval.granted`    | the decider        | `approval <id> granted by <actor>` |
+| `node.changed`        | the plugin         | `<plugin>: <a> added, <r> removed, <c> changed`; payload `{plugin, added, removed, changed, more}` (see Nodes and plugins) |
 | `rpc.call`            | the caller         | `<method> -> <provider name or none>`; payload = caller's params |
 | `rpc.result`          | provider, or `core` when the core fails the call | `<method> ok <n>ms` (`, but the caller had gone` if it had) or `<method> error <n>ms: <message>`; parent = the `rpc.call` event; payload = result or error object. Calls cut by shutdown fail with `the daemon shut down before the provider responded` |
 
@@ -246,3 +308,109 @@ Each is reported by the event in parentheses, which carries it in the same trans
 | `shutdown.unclean` | the previous run ended without `core.stopped` (`core.unclean`) |
 | `panic` | the previous run panicked and left a crash file (`core.crashed`) |
 | `log.error` | the daemon logged an error (`log.error`) |
+| `call.denied` | an `outward` call was denied or not decided in time (`rpc.result`) |
+| `task.failed` | a task ended `failed` or `cannot_reach`: refused, failed, or its agent disconnected (`task.result`) |
+| `task.out_of_budget` | a task passed its deadline or tokens (`task.result`) |
+| `task.outlook_missing` | a quarter of a task's budget passed without an outlook (`task.outlook_missing`) |
+| `manifest.rejected` | a manifest file was not loaded (`manifest.rejected`) |
+| `participant.rejected` | a `hello` contradicted its manifest or repeated a connected one (`client.rejected`) |
+| `agent.failed` | the runtime reported an agent start failure, unasked exit or limit stop (`runtime.failed` from a runtime-manifest participant) |
+
+## Manifests and standing
+
+The core loads every `*.json` file in `<home>/manifests/` at start and on `manifest.reload`
+(at most 64 files of 16 KiB; name order; unknown fields, a repeated name or a plugin owned
+twice reject the later file). `manifest.list` and `manifest.reload` return
+`{manifests, rejected}`.
+
+`{"name", "kind": "agent"|"operator"|"plugin"|"runtime", "role"?, "owns"?, "grants"?, "run"?:
+{"command", "args"?, "limits"?: {"wall_ms"?, "tokens"?}}}`; `owns`/`grants` at most 16, only an
+agent may own; `role` at most 200 bytes.
+
+A `hello` whose name matches a manifest must use its kind (`agent` for agent and operator
+manifests, `plugin`, `runtime`) and be the only connection under that name, else `-32007`.
+Standing: the **person** (kind `cli`, no manifest), the **operator**, an **agent** (kind
+`agent`; owns what its manifest says, nothing without one), the **runtime**, and plain
+participants. A reload applies to later `hello`s.
+
+**Visibility.** An agent (not the operator) sees nodes and events of itself, its `owns`, its
+`grants`, and the traces of tasks it does or asked for: `node.tree` lists only those, node
+calls elsewhere get `-32006`, `event.query`/`get`/`subscribe` drop other events (`query` reads
+at most 5000 rows before filtering), `debug.*` is `-32007`. Everyone else sees everything.
+
+## The agent exchange
+
+Served by the core. Types: `casca_proto::methods::{agent, task}`.
+
+| Method | Who | Params | Result |
+|---|---|---|---|
+| `agent.ask` | anyone | `{to: <agent>} \| {about: <node>}, request: {text, data?}, budget?: {deadline_ms?, tokens?}, done_when?: [filter], start_when?: [filter]` | `{task, agent, trace_id, state}` |
+| `agent.list` | anyone | `{format?}` | `{agents: [{name, kind?, role, owns, connected?, open_tasks}]}` |
+| `task.status` | anyone who sees it | `{node}` | task info |
+| `task.list` | anyone (an agent: its tasks) | `{all?, format?}` | `{tasks, more}`, newest first, at most 50 |
+| `task.answer` | asker, person, operator | `{node, question, text}` | null |
+| `task.cancel` | asker, person, operator | `{node, reason?}` | null |
+| `task.budget` | person, operator | `{node, add: {deadline_ms?, tokens?}}` | task info |
+| `task.progress` | the task's agent | `{task, text, outlook?, usage?}` | null |
+| `task.question` | the task's agent | `{task, text, options?}` | `{question}` |
+| `task.result` | the task's agent | `{task, status: done\|failed\|cannot_reach, summary, evidence, usage}` | null |
+
+- `about` goes to the connected agent whose manifest owns the node's plugin; `to` to the
+  connected agent of that name. Either must have published `self` with `agent@1` `ask`. None:
+  `-32001` saying why.
+- The core then sends the agent the request `agent.ask {node: <agent>/self, task, about?,
+  request, budget, done_when}` with `_meta` (trace of the task, parent = `task.created`). Any
+  result accepts (`working`); an error refuses (`failed`). Later the agent gets notifications
+  `task.answered {task, question, text}` and `task.ended {task, state, reason}`.
+- `budget` only from the person or operator (`-32007`); otherwise what is left of the caller's
+  open task on the trace in `_meta.trace_id`, else 600000 ms and 1,000,000 tokens. Deadline
+  500 ms to 24 h; tokens 1 to 10^8.
+- Ends: deadline passed or `usage.tokens_in + tokens_out` over the budget: `out_of_budget`;
+  the agent disconnects: `failed`. After an end every agent report is `-32009`.
+- Every quarter of the budget (time or tokens, whichever further) needs a `task.progress` with
+  `outlook` (`on_track`, `at_risk`, `cannot_reach`), else `task.outlook_missing`.
+- `done` needs evidence (`{event?, node?, file?, note?}`, one of the first three, at most 16)
+  and every `done_when` filter must match an event in the task's trace after the ask (else
+  `-32602`, task stays open). `start_when` filters are checked every 250 ms over events after
+  the ask; the ask is delivered once all match.
+- `runtime.start` and `runtime.stop` are refused (`-32007`, recorded as `call.failed`) unless
+  the caller is the person or the operator.
+- Caps: 64 open tasks, 8 per agent, 64 ended tasks kept, 16 questions per task; text 4096
+  bytes, summaries 1000, `request.data` 16 KiB, 8 options, 8 checks.
+- Task nodes `task/<n>` (kind `task`, `task@1`) are in `node.tree`; they write no `node.changed`.
+
+Events, all in the requester's trace (parent `task.created`):
+
+| Kind | Actor | Summary |
+|---|---|---|
+| `task.created` | asker | `task/<n> for <agent actor>[ about <node>] on behalf of <for>: <text>`; payload: the ask |
+| `task.accepted` | agent | `task/<n> accepted by <agent>` |
+| `task.started` | `core` | `task/<n> start_when holds` |
+| `task.progress` | agent | `task/<n> <outlook\|-> <tokens> tok: <text>`; payload `{task, agent, text, outlook, usage}` |
+| `task.question` | agent | `task/<n> question <q> to <asker>: <text>` |
+| `task.answer` | answerer | `task/<n> answer <q>: <text>` |
+| `task.budget` | steerer | `task/<n> budget now <ms>ms and <tokens> tokens` |
+| `task.outlook_missing` | `core` | `task/<n> (<agent> for <asker>): no outlook in the quarter ending at <p>% ...` |
+| `task.result` | agent, canceller or `core` | `task/<n> <state>: <summary or reason>`; payload `{task, agent, status, summary, usage, evidence?}` |
+
+`event.emit` refuses kinds starting `task.`, `approval.` or `manifest.`.
+
+## Approvals
+
+Every node-addressed call whose effect is `outward` is held, whoever makes it (at most 32
+held). `approval.list {format?}` returns `{held: [{id, method, node, effect, caller, for,
+trace_id, waited_ms, left_ms}]}` (all for the person and operator, a caller's own otherwise).
+`approval.decide {id, allow, reason?}` (person or operator, else `-32007`) sends it on
+(`approval.granted`) or fails it with `-32008` `denied by <actor>: <reason>`. A held call whose
+hold deadline (10 min, `HOLD_TIMEOUT`) passes fails with `-32008` `not approved within 600s`;
+one whose caller leaves fails too. Once allowed, the forwarded call has the normal 30 s. A
+caller must wait longer than the client library's default 35 s to see the outcome of a held
+call (`Client::with_request_timeout`).
+
+## Runtime (`runtime@1`)
+
+Served by a runtime participant on its `self` node, not by the core: `runtime.start {node,
+agent}` and `runtime.stop {node, agent, reason?}` (act) return `{agent, state, pid?, wall_ms,
+usage, limits, reason}`; `runtime.list {node}` (read) returns `{agents}`. It sets `CASCA_SOCKET`
+and `CASCA_AGENT` for agents it starts and emits `runtime.started`, `runtime.stopped`,
+`runtime.usage`, `runtime.failed`.

@@ -1,21 +1,24 @@
 //! The `event.*` methods: emit, query, get, subscribe. Translates between
-//! wire params and the event log. Must not know about routing or sockets.
+//! wire params and the event log, and limits what an agent reads to its
+//! scope (docs/agents.md). Must not know about routing or sockets.
 
+use std::collections::HashSet;
 use std::sync::{Arc, Mutex};
 
-use casca_proto::methods::Method;
 use casca_proto::methods::event::{
     EVENT_NOTIFICATION, Emit, EmitResult, Get, GetResult, Query, QueryResult, Subscribe,
     SubscribeResult,
 };
-use casca_proto::{Event, Message, RpcError, codes};
+use casca_proto::methods::{Method, runtime};
+use casca_proto::{Event, Message, Name, RpcError, codes};
 use serde_json::Value;
 
 use super::{BoxFuture, Caller, Reply, Service, internal};
 use crate::log::EventLog;
 use crate::problem::{Problem, ProblemKind};
-use crate::registry::Registry;
+use crate::registry::{Registry, Standing};
 use crate::store::{CORE_ACTOR, NewEvent};
+use crate::tasks::Tasks;
 
 /// The namespace this service owns; clients cannot register it as a capability.
 pub(crate) const NAMESPACE: &str = "event";
@@ -24,11 +27,44 @@ pub(crate) const NAMESPACE: &str = "event";
 const QUERY_DEFAULT_LIMIT: usize = 100;
 /// Most rows `event.query` returns, whatever the peer asks for.
 const QUERY_MAX_LIMIT: usize = 1000;
+/// Most rows one `event.query` of an agent reads before keeping those in
+/// its scope: matches further away need another query from a later id.
+const MAX_SCOPED_SCAN: usize = 5000;
+/// Kind prefixes only the core writes: `event.emit` refuses them.
+const CORE_KINDS: [&str; 3] = ["task.", "approval.", "manifest."];
 
 pub(crate) struct EventService {
     log: Arc<EventLog>,
     registry: Arc<Registry>,
+    tasks: Arc<Tasks>,
     newest: Arc<Newest>,
+}
+
+/// What an agent may read: events by itself, what it owns and its grants,
+/// and the traces of the tasks it does or asked for.
+struct Scope {
+    client: u64,
+    names: Vec<Name>,
+    traces: HashSet<String>,
+}
+
+impl Scope {
+    fn sees(&self, event: &Event) -> bool {
+        let name = event
+            .actor
+            .rsplit_once('#')
+            .map_or(event.actor.as_str(), |(n, _)| n);
+        self.names.iter().any(|n| n == name) || self.traces.contains(&event.trace_id)
+    }
+
+    /// Like `sees`, reading the task traces again first if the event's
+    /// trace is not known yet: a live stream gains traces as tasks start.
+    fn sees_now(&mut self, event: &Event, tasks: &Tasks) -> bool {
+        if !self.sees(event) {
+            self.traces = tasks.traces(self.client);
+        }
+        self.sees(event)
+    }
 }
 
 impl Service for EventService {
@@ -48,21 +84,39 @@ impl Service for EventService {
                 Query::NAME => {
                     let p = Query::decode(params)?;
                     let limit = p.limit.unwrap_or(QUERY_DEFAULT_LIMIT).min(QUERY_MAX_LIMIT);
-                    let events = self
+                    let scope = self.scope(caller);
+                    let read = if scope.is_some() {
+                        MAX_SCOPED_SCAN
+                    } else {
+                        limit
+                    };
+                    let mut events = self
                         .log
-                        .read(move |store| store.query(&p.filter, p.after_id, limit, p.last))
+                        .read(move |store| store.query(&p.filter, p.after_id, read, p.last))
                         .await
                         .map_err(internal)?;
+                    if let Some(scope) = scope {
+                        events.retain(|e| scope.sees(e));
+                        let cut = if p.last {
+                            events.len().saturating_sub(limit)
+                        } else {
+                            0
+                        };
+                        events.drain(..cut);
+                        events.truncate(limit);
+                    }
                     Reply::of::<Query>(QueryResult { events })
                 }
                 Get::NAME => {
                     let p = Get::decode(params)?;
                     let id = p.id;
+                    let scope = self.scope(caller);
                     match self
                         .log
                         .read(move |store| store.get(id))
                         .await
                         .map_err(internal)?
+                        .filter(|(event, _)| scope.is_none_or(|s| s.sees(event)))
                     {
                         Some((event, payload)) => Reply::of::<Get>(GetResult { event, payload }),
                         None => Err(RpcError::new(
@@ -79,18 +133,50 @@ impl Service for EventService {
 }
 
 impl EventService {
-    pub(crate) fn new(log: Arc<EventLog>, registry: Arc<Registry>) -> Self {
+    pub(crate) fn new(log: Arc<EventLog>, registry: Arc<Registry>, tasks: Arc<Tasks>) -> Self {
         EventService {
             log,
             registry,
+            tasks,
             newest: Arc::default(),
         }
     }
 
+    /// The caller's scope if it is an agent; `None` sees everything.
+    fn scope(&self, caller: &Caller) -> Option<Scope> {
+        let (_, standing) = self.registry.caller(caller.id);
+        let names = standing.scope()?.to_vec();
+        Some(Scope {
+            client: caller.id,
+            names,
+            traces: self.tasks.traces(caller.id),
+        })
+    }
+
     async fn emit(&self, caller: &Caller, params: Option<Value>) -> Result<EmitResult, RpcError> {
         let p = Emit::decode(params)?;
+        if CORE_KINDS.iter().any(|k| p.kind.starts_with(k)) {
+            return Err(RpcError::invalid_params(format!(
+                "kinds {} are written by the core; report on a task with task.progress, \
+                 task.question and task.result",
+                CORE_KINDS.join(" ")
+            )));
+        }
+        let (actor, standing) = self.registry.caller(caller.id);
+        let problem =
+            (standing == Standing::Runtime && p.kind == runtime::FAILED_EVENT).then(|| {
+                let agent = p
+                    .payload
+                    .as_ref()
+                    .and_then(|v| v.get("agent"))
+                    .and_then(Value::as_str)
+                    .and_then(|a| Name::new(a).ok())
+                    .map_or_else(|| "unknown".to_string(), String::from);
+                Problem::new(ProblemKind::AgentFailed, agent, p.summary.clone())
+            });
         let new = NewEvent {
-            actor: self.registry.actor(caller.id),
+            actor,
+            problem,
             kind: p.kind.into(),
             summary: p.summary,
             payload: p.payload,
@@ -125,9 +211,13 @@ impl EventService {
         })?;
         let (out, newest, log) = (caller.out.clone(), self.newest.clone(), self.log.clone());
         let actor = self.registry.actor(caller.id);
+        let (mut scope, tasks) = (self.scope(caller), self.tasks.clone());
         reply.follow_up = Some(Box::pin(async move {
             let mut reported = false;
             while let Some(event) = subscription.next().await {
+                if scope.as_mut().is_some_and(|s| !s.sees_now(&event, &tasks)) {
+                    continue;
+                }
                 let send = out.stream(newest.line(&event));
                 tokio::pin!(send);
                 let sent = match tokio::time::timeout(STUCK_AFTER, &mut send).await {

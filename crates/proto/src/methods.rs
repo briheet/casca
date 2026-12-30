@@ -7,11 +7,50 @@ use serde::de::DeserializeOwned;
 use serde_json::Value;
 
 use crate::RpcError;
+use crate::node::{Effect, Spec};
 
+pub mod agent;
+pub mod approval;
 pub mod debug;
 pub mod event;
+pub mod gui;
 pub mod hello;
+pub mod manifest;
+pub mod node;
+pub mod runtime;
 pub mod status;
+pub mod task;
+pub mod terminal;
+
+/// A standard interface's methods and their effects (`Spec::METHODS`).
+pub type Methods = &'static [(&'static str, Effect)];
+
+/// The standard interfaces: name, version and every method with its
+/// effect. A node may declare a subset; the effects here are the ones the
+/// core applies, whatever a plugin declares.
+pub const STANDARD: &[(&str, u32, Methods)] = &[
+    (agent::V1::NAME, agent::V1::VERSION, agent::V1::METHODS),
+    (gui::V1::NAME, gui::V1::VERSION, gui::V1::METHODS),
+    (
+        runtime::V1::NAME,
+        runtime::V1::VERSION,
+        runtime::V1::METHODS,
+    ),
+    (task::V1::NAME, task::V1::VERSION, task::V1::METHODS),
+    (
+        terminal::V1::NAME,
+        terminal::V1::VERSION,
+        terminal::V1::METHODS,
+    ),
+];
+
+/// The methods of standard interface `name`, if it is one, with its version.
+pub fn standard(name: &str) -> Option<(u32, Methods)> {
+    STANDARD
+        .iter()
+        .find(|(n, ..)| *n == name)
+        .map(|&(_, version, methods)| (version, methods))
+}
 
 pub trait Method {
     const NAME: &'static str;

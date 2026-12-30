@@ -143,6 +143,7 @@ dependencies = [
  "anyhow",
  "blake3",
  "casca-client",
+ "casca-plugin",
  "casca-proto",
  "fastrand",
  "rusqlite",
@@ -155,6 +156,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "casca-plugin"
+version = "0.1.0"
+dependencies = [
+ "casca-client",
+ "casca-core",
+ "casca-proto",
+ "serde",
+ "serde_json",
+ "tempfile",
+ "tokio",
+]
+
+[[package]]
 name = "casca-proto"
 version = "0.1.0"
 dependencies = [
@@ -162,6 +176,20 @@ dependencies = [
  "jiff",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "casca-runtime"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "casca-client",
+ "casca-core",
+ "casca-proto",
+ "clap",
+ "serde_json",
+ "tempfile",
+ "tokio",
 ]
 
 [[package]]

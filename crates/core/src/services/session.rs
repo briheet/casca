@@ -98,6 +98,21 @@ impl SessionService {
                     format!("capability `{capability}` is already provided by {holder}"),
                 ))
             }
+            Claim::Refused(why) => {
+                let actor = self.registry.actor(caller.id);
+                let problem = Problem::new(
+                    ProblemKind::ParticipantRejected,
+                    hello_name.as_str(),
+                    format!("hello from {actor} as {hello_name} refused: {why}"),
+                );
+                self.log
+                    .record(NewEvent {
+                        problem: Some(problem),
+                        ..NewEvent::new(actor, "client.rejected", why.clone())
+                    })
+                    .await;
+                Err(RpcError::not_allowed(why))
+            }
         }
     }
 }

@@ -20,23 +20,34 @@ use crate::bridge::LogBridge;
 use crate::connection::Connection;
 use crate::crash::Crash;
 use crate::log::EventLog;
+use crate::manifests::Manifests;
 use crate::problem::{Problem, ProblemKind};
 use crate::registry::Registry;
 use crate::router::Router;
 use crate::services::debug::{self, DebugService};
 use crate::services::event::{self, EventService};
+use crate::services::manifest::{self, ManifestService};
+use crate::services::node::{self, NodeService};
 use crate::services::session::SessionService;
 use crate::store::{CORE_ACTOR, NewEvent, Store};
+use crate::tasks::Tasks;
 
-pub const SOCKET_FILE: &str = "casca.sock";
+pub use casca_proto::SOCKET_FILE;
 pub const DB_FILE: &str = "casca.db";
+
+/// Longest socket path the OS accepts: `sun_path` holds 104 bytes on macOS
+/// and 108 on Linux, the terminating NUL included.
+#[cfg(target_os = "macos")]
+pub const MAX_SOCKET_PATH_BYTES: usize = 103;
+#[cfg(not(target_os = "macos"))]
+pub const MAX_SOCKET_PATH_BYTES: usize = 107;
 
 /// Most simultaneous client connections. Each holds a few queues; a
 /// machine's adapters, agents and CLI calls stay far below this.
 const MAX_CONNECTIONS: usize = 256;
-/// How often forwarded calls are checked against their deadline; a call
-/// times out at most this much late.
-const SWEEP_INTERVAL: Duration = Duration::from_secs(1);
+/// How often forwarded calls and tasks are checked against their
+/// deadlines; a deadline is enforced at most this much late.
+const SWEEP_INTERVAL: Duration = Duration::from_millis(250);
 /// How long connections get to close on shutdown before they are aborted.
 /// Longer than a connection's final flush.
 const SHUTDOWN_GRACE: Duration = Duration::from_secs(5);
@@ -193,6 +204,14 @@ impl Daemon {
     /// (0600). Fails if a daemon already accepts connections on it; a stale
     /// socket file is replaced.
     pub async fn bind(home: &Path) -> Result<UnixListener> {
+        let socket = home.join(SOCKET_FILE);
+        let length = socket.as_os_str().len();
+        ensure!(
+            length <= MAX_SOCKET_PATH_BYTES,
+            "socket path {} is {length} bytes, over the OS limit of {MAX_SOCKET_PATH_BYTES}; \
+             use a shorter home (--home)",
+            socket.display()
+        );
         match std::fs::metadata(home) {
             Ok(existing) => Owner::current()?.check_home(home, existing.uid(), existing.mode())?,
             Err(_missing) => std::fs::DirBuilder::new()
@@ -201,7 +220,6 @@ impl Daemon {
                 .create(home)
                 .with_context(|| format!("creating {}", home.display()))?,
         }
-        let socket = home.join(SOCKET_FILE);
         if socket.symlink_metadata().is_ok() {
             if UnixStream::connect(&socket).await.is_ok() {
                 bail!("daemon is already running on {}", socket.display());
@@ -222,28 +240,63 @@ impl Daemon {
         let db = home.join(DB_FILE);
         let store =
             Store::open(&db).with_context(|| format!("opening event log {}", db.display()))?;
-        let mut daemon = Self::new(store)?;
+        let mut daemon = Self::assemble(store, Some(home))?;
         daemon.home = Some(home.to_owned());
         Ok(daemon)
     }
 
-    /// Assemble the core around `store`, which moves to its own thread.
+    /// Assemble the core around `store`, which moves to its own thread,
+    /// with no home: no manifests.
     pub fn new(store: Store) -> Result<Self> {
+        Self::assemble(store, None)
+    }
+
+    fn assemble(store: Store, home: Option<&Path>) -> Result<Self> {
         let started = Instant::now();
         let build = Self::build();
         let log = Arc::new(EventLog::start(store)?);
-        let registry = Arc::new(Registry::new(vec![event::NAMESPACE, debug::NAMESPACE]));
+        let registry = Arc::new(Registry::new(vec![
+            event::NAMESPACE,
+            debug::NAMESPACE,
+            node::NAMESPACE,
+            manifest::NAMESPACE,
+            "agent",
+            "task",
+            "approval",
+        ]));
+        let manifests = home.map(|h| h.join(casca_proto::manifest::MANIFEST_DIR));
+        if let Some(dir) = &manifests {
+            registry.set_manifests(Manifests::load(dir));
+        }
+        let tasks = Arc::new(Tasks::default());
         let services: Vec<Box<dyn crate::services::Service>> = vec![
-            Box::new(EventService::new(log.clone(), registry.clone())),
+            Box::new(EventService::new(
+                log.clone(),
+                registry.clone(),
+                tasks.clone(),
+            )),
             Box::new(SessionService {
                 log: log.clone(),
                 registry: registry.clone(),
                 started,
                 build: build.clone(),
             }),
-            Box::new(DebugService { log: log.clone() }),
+            Box::new(DebugService {
+                log: log.clone(),
+                registry: registry.clone(),
+            }),
+            Box::new(NodeService {
+                log: log.clone(),
+                registry: registry.clone(),
+                tasks: tasks.clone(),
+            }),
+            Box::new(ManifestService {
+                log: log.clone(),
+                registry: registry.clone(),
+                dir: manifests,
+            }),
         ];
-        let router = Arc::new(Router::new(log.clone(), registry, services));
+        let router = Arc::new(Router::new(log.clone(), registry, tasks, services));
         Ok(Daemon {
             log,
             router,
@@ -390,6 +443,9 @@ impl Daemon {
             ..NewEvent::new(CORE_ACTOR, "core.started", summary)
         })
         .await;
+        for event in ManifestService::events(&router.registry().manifests(), "start") {
+            log.record(event).await;
+        }
         let owner = Owner::current()?;
 
         let (stop, stopping) = watch::channel(false);
@@ -401,7 +457,7 @@ impl Daemon {
                 () = &mut shutdown => break,
                 // A connection task ended; its result is `()`.
                 Some(_) = connections.join_next() => {}
-                _ = sweep.tick() => router.expire(tokio::time::Instant::now()).await,
+                _ = sweep.tick() => router.tick(tokio::time::Instant::now()).await,
                 accepted = listener.accept() => match accepted {
                     Ok((stream, _)) => {
                         let peer = stream.peer_cred().map(|peer| peer.uid());

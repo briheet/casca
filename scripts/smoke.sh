@@ -1,14 +1,19 @@
 #!/usr/bin/env bash
 # Live smoke test: runs the real binary against a throwaway home directory.
-# Usage: smoke.sh <casca binary> [home]. Exits non-zero on the first failed
+# Usage: smoke.sh <casca binary> <demo plugin binary> <example agent binary> [home]. Exits
+# non-zero on the first failed
 # expectation. Never uses ~/.casca: every command gets an explicit --home.
 set -euo pipefail
 
 bin=$1
-home=${2:-$(mktemp -d)/casca-home}
+demo=$2
+agent=$3
+home=${4:-$(mktemp -d)/casca-home}
 unset CASCA_HOME
 rm -rf "$home"
 daemon_pid=
+plugin_pid=
+agent_pid=
 
 casca() { "$bin" --home "$home" "$@"; }
 fail() { echo "FAIL: $*" >&2; exit 1; }
@@ -18,7 +23,11 @@ expect() { # expect <description> <text> <pattern>
 }
 # GNU stat first: BSD stat rejects `-c` without printing anything.
 mode() { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1"; }
-cleanup() { if [ -n "$daemon_pid" ]; then kill -9 "$daemon_pid" 2>/dev/null || true; fi; }
+cleanup() {
+    if [ -n "$plugin_pid" ]; then kill "$plugin_pid" 2>/dev/null || true; fi
+    if [ -n "$agent_pid" ]; then kill "$agent_pid" 2>/dev/null || true; fi
+    if [ -n "$daemon_pid" ]; then kill -9 "$daemon_pid" 2>/dev/null || true; fi
+}
 trap cleanup EXIT
 
 start_daemon() {
@@ -97,13 +106,91 @@ expect "no client left connected" "$(casca status)" 'clients 1$'
 if casca show "$((id + 1))" | LC_ALL=C grep -q $'\x1b'; then fail "raw ESC in show output"; fi
 echo "ok: no raw escape characters in output"
 
+# A plugin's nodes appear in the tree, and a call addressed to a node reaches it.
+"$demo" "$home/casca.sock" &
+plugin_pid=$!
+for _ in $(seq 100); do
+    casca tree | grep -q 'demo/t1' && break
+    sleep 0.05
+done
+tree=$(casca tree)
+expect "tree shows the plugin's nodes" "$tree" '^demo/w1 window "Demo" \[\]$'
+expect "tree shows the terminal under its window" "$tree" '^  demo/t1 terminal "demo shell" \[terminal@1\] mount tty:demo1$'
+casca call terminal.send_text '{"node":"demo/t1","text":"ls -la"}' >/dev/null
+expect "a node call reaches its plugin" "$(casca call terminal.commands '{"node":"demo/t1"}')" '"command": "ls -la"'
+unknown=$(casca call terminal.send_text '{"node":"demo/t9","text":"x"}' 2>&1) && fail "a call to an unknown node succeeded"
+expect "unknown node is refused" "$unknown" 'no node demo/t9; list the tree again'
+undeclared=$(casca call terminal.search '{"node":"demo/t1","text":"x"}' 2>&1) && fail "an undeclared method was served"
+expect "undeclared method is refused" "$undeclared" 'does not support terminal\.search'
+
+# An agent with a manifest that owns `demo`: asks, a question back, cancel, an outward call held.
+wait_for() { # wait_for <file> <pattern>
+    for _ in $(seq 100); do
+        grep -Eq -- "$2" "$1" 2>/dev/null && return
+        sleep 0.05
+    done
+    fail "no /$2/ in $1: $(cat "$1")"
+}
+mkdir -p "$home/manifests"
+echo '{"name": "agent.example", "kind": "agent", "role": "scripted example agent", "owns": ["demo"]}' >"$home/manifests/agent.example.json"
+casca call manifest.reload >/dev/null
+"$agent" "$home/casca.sock" &
+agent_pid=$!
+for _ in $(seq 100); do
+    casca tree | grep -q 'agent.example/self' && break
+    sleep 0.05
+done
+expect "agents lists the agent, what it owns and its connection" "$(casca agents)" '^agent\.example agent owns demo agent\.example#[0-9]+ 0 open "scripted example agent"$'
+answered=$(casca ask demo/t1 hello there)
+expect "an ask about a node goes to its owner's agent" "$answered" '^task/[0-9]+ agent\.example pending trace [0-9a-f]{12}$'
+expect "ask prints the result" "$answered" '^done: echo: hello there$'
+expect "ask prints the evidence" "$answered" '^  evidence: node agent\.example/self$'
+casca ask agent.example question >"$home.ask" 2>&1 &
+ask_pid=$!
+wait_for "$home.ask" 'answer with: casca answer task/[0-9]+'
+expect "ask shows the question" "$(cat "$home.ask")" '^question 1: which one\? \[a \| b\]$'
+expect "answer" "$(casca answer "$(awk 'NR==1 {print $1}' "$home.ask")" b)" '^task/[0-9]+ (working|done)$'
+wait "$ask_pid" || fail "ask of a question failed: $(cat "$home.ask")"
+expect "the answer reaches the agent" "$(cat "$home.ask")" '^done: answered: b$'
+long=$(casca ask --detach agent.example long)
+expect "ask --detach returns at once" "$long" '^task/[0-9]+ agent\.example pending'
+expect "cancel" "$(casca cancel "${long%% *}" --reason smoke)" "^${long%% *} cancelled$"
+casca ask agent.example send >"$home.send" 2>&1 &
+send_pid=$!
+for _ in $(seq 100); do
+    casca approvals | grep -q '^approval' && break
+    sleep 0.05
+done
+held=$(casca approvals)
+expect "an outward call is held" "$held" '^approval [0-9]+: x-example\.send on agent\.example/self \(outward\) by agent\.example#[0-9]+ for casca#[0-9]+'
+held_id=$(awk '/^approval/ {sub(":", "", $2); print $2; exit}' <<<"$held")
+expect "approve" "$(casca approve "$held_id")" "^approval $held_id allowed$"
+wait "$send_pid" || fail "ask of an outward call failed: $(cat "$home.send")"
+expect "the approved call went on" "$(cat "$home.send")" '^done: sent after approval$'
+tasks=$(casca tasks --all)
+expect "tasks lists the cancelled task" "$tasks" '^task/[0-9]+ cancelled agent\.example for casca#[0-9]+ .*"long"$'
+expect "tasks lists the done ones" "$tasks" '^task/[0-9]+ done agent\.example for casca#[0-9]+ .*"send"$'
+kill "$agent_pid"
+wait "$agent_pid" 2>/dev/null || true
+agent_pid=
+kill "$plugin_pid"
+wait "$plugin_pid" 2>/dev/null || true
+plugin_pid=
+for _ in $(seq 100); do
+    casca tree | grep -q '^demo/' || break
+    sleep 0.05
+done
+# What is left are the tasks the core keeps.
+if casca tree | grep -q '^ *demo/'; then fail "the demo plugin's nodes stayed: $(casca tree)"; fi
+echo "ok: a plugin's nodes go with it"
+
 stop_daemon INT
 chmod 755 "$home"
 open_home=$(casca daemon 2>&1) && fail "the daemon started in a home open to other users"
 expect "home open to others is refused" "$open_home" 'lets other users in'
 chmod 700 "$home"
 start_daemon
-last=$(casca call event.query '{"last":true,"limit":2}')
+last=$(casca call event.query '{"last":true,"limit":4}')
 expect "core.stopped logged before restart" "$last" 'core\.stopped'
 # A daemon killed without its shutdown is reported by the next one.
 kill -9 "$daemon_pid"

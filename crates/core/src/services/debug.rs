@@ -41,10 +41,11 @@ const MAX_QUERY_BYTES: usize = 256;
 /// names capped at 128 bytes and summaries at 200 characters, keep every
 /// result below it (`debug_results_respect_their_caps` builds the largest);
 /// this check makes that a guarantee instead of arithmetic.
-const MAX_RESULT_BYTES: usize = 96 * 1024;
+pub(crate) const MAX_RESULT_BYTES: usize = 96 * 1024;
 
 pub(crate) struct DebugService {
     pub(crate) log: Arc<EventLog>,
+    pub(crate) registry: Arc<crate::registry::Registry>,
 }
 
 impl Service for DebugService {
@@ -54,11 +55,17 @@ impl Service for DebugService {
 
     fn call<'a>(
         &'a self,
-        _caller: &'a Caller,
+        caller: &'a Caller,
         method: &'a str,
         params: Option<Value>,
     ) -> BoxFuture<'a, Result<Reply, RpcError>> {
         Box::pin(async move {
+            // The debug views read the whole log: not for an agent's scope.
+            if self.registry.caller(caller.id).1.scope().is_some() {
+                return Err(RpcError::not_allowed(
+                    "debug.* reads the whole log; an agent reads its scope with event.query",
+                ));
+            }
             let reply = match method {
                 Problems::NAME => {
                     let p = Problems::decode(params)?;
@@ -111,13 +118,7 @@ impl Service for DebugService {
                 }
                 _ => Err(RpcError::method_not_found(method)),
             }?;
-            let bytes = serde_json::to_vec(&reply.result).map_err(internal)?.len();
-            if bytes > MAX_RESULT_BYTES {
-                let message =
-                    format!("result of {bytes} bytes is over the {MAX_RESULT_BYTES}-byte cap");
-                return Err(RpcError::new(casca_proto::codes::LIMIT_EXCEEDED, message));
-            }
-            Ok(reply)
+            reply.within(MAX_RESULT_BYTES)
         })
     }
 }

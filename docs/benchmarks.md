@@ -64,6 +64,9 @@ Newest first. Events per second, median of 3 rounds.
 
 | Date | Change | 1 emitter | 8 emitters | 64 emitters | no_storage | Source |
 |---|---|---|---|---|---|---|
+| 2026-12-30 | Agent exchange (manifests, tasks, approvals, visibility; `event.emit` reads the caller's standing and refuses core kinds). Before: 25,544 / 101,391 / 193,548 / 81,666 | 26,094, rerun 25,022 | 73,759, rerun 94,357 | 187,096, rerun 196,251 | 86,574, rerun 82,760 | measured, reference method; two other agents were compiling on the machine (load average about 4), so the first 8-emitter figure (−27%) is not attributed to the change: the rerun is −7%, near the stated spread |
+| 2026-12-30 | plugins step 1, after: node registry and node routing (forwarded calls only; not on the emit path) (one run) | 25,572 | 102,061 | 197,723 | 80,043 | measured |
+| 2026-12-30 | plugins step 1, before (one run) | 26,378 | 101,938 | 194,055 | 84,022 | measured |
 | 2026-12-30 | second review, after: actor name cached in the registry, no broadcast clone when nobody subscribes (one run) | 24,610 | 97,997 | 180,371 | 83,011 | measured |
 | 2026-12-30 | second review, before those changes, reference method (one run) | 25,808 | 102,052 | 194,897 | 80,642 | measured |
 | 2026-12-30 | second review, before those changes, old method (one run) | 30,675 | 101,793 | 178,433 | 173,047 | measured, old method |

@@ -38,6 +38,21 @@ pub(crate) enum ProblemKind {
     Panic,
     /// The daemon logged an error through `tracing`.
     LogError,
+    /// An `outward` call was denied, or not approved before its deadline.
+    CallDenied,
+    /// A task ended `failed` or `cannot_reach`, or its agent went away.
+    TaskFailed,
+    /// A task ran past its deadline or its tokens.
+    TaskOverBudget,
+    /// A quarter of a task's budget passed without an outlook.
+    OutlookMissing,
+    /// A manifest file was not loaded.
+    ManifestRejected,
+    /// A `hello` was refused by the manifest its name matches.
+    ParticipantRejected,
+    /// The runtime reported an agent process that failed to start, exited
+    /// unasked, or was stopped at a limit (`runtime.failed`).
+    AgentFailed,
 }
 
 impl ProblemKind {
@@ -58,6 +73,13 @@ impl ProblemKind {
             ProblemKind::UncleanShutdown => "shutdown.unclean",
             ProblemKind::Panic => "panic",
             ProblemKind::LogError => "log.error",
+            ProblemKind::CallDenied => "call.denied",
+            ProblemKind::TaskFailed => "task.failed",
+            ProblemKind::TaskOverBudget => "task.out_of_budget",
+            ProblemKind::OutlookMissing => "task.outlook_missing",
+            ProblemKind::ManifestRejected => "manifest.rejected",
+            ProblemKind::ParticipantRejected => "participant.rejected",
+            ProblemKind::AgentFailed => "agent.failed",
         }
     }
 }

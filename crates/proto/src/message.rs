@@ -31,6 +31,16 @@ pub mod codes {
     pub const LIMIT_EXCEEDED: i64 = -32004;
     /// A `hello` claimed a capability that another client or the core provides.
     pub const CAPABILITY_TAKEN: i64 = -32005;
+    /// The node is not in the tree now (gone, or never published): list
+    /// the tree again.
+    pub const NO_NODE: i64 = -32006;
+    /// The caller's standing does not allow this: an agent setting a
+    /// budget or deciding an approval, a call outside what it may see.
+    pub const NOT_ALLOWED: i64 = -32007;
+    /// An `outward` call was denied, or not approved before its hold deadline.
+    pub const DENIED: i64 = -32008;
+    /// The task has ended (result, cancel, budget); stop working on it.
+    pub const TASK_ENDED: i64 = -32009;
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -61,6 +71,19 @@ impl RpcError {
             codes::METHOD_NOT_FOUND,
             format!("method not found: {method}"),
         )
+    }
+
+    /// `-32006` for a node id.
+    pub fn no_node(node: impl std::fmt::Display) -> Self {
+        Self::new(
+            codes::NO_NODE,
+            format!("no node {node}; list the tree again"),
+        )
+    }
+
+    /// `-32007`: what the caller may not do.
+    pub fn not_allowed(what: impl std::fmt::Display) -> Self {
+        Self::new(codes::NOT_ALLOWED, format!("not allowed: {what}"))
     }
 
     /// `-32603` with a fixed text: the cause must not reach the peer (SEC-7).

@@ -5,14 +5,17 @@ use serde::{Deserialize, Serialize};
 
 use crate::name::Name;
 
-/// On the wire a plain string; values other than the three known ones are
-/// kept as-is.
+/// On the wire a plain string; values other than the known ones are kept
+/// as-is. What a participant may do follows from its kind and, for agents,
+/// plugins and the runtime, from its manifest (docs/agents.md).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(from = "String", into = "String")]
 pub enum ClientKind {
     Adapter,
     Agent,
     Cli,
+    Plugin,
+    Runtime,
     Other(String),
 }
 
@@ -22,6 +25,8 @@ impl ClientKind {
             ClientKind::Adapter => "adapter",
             ClientKind::Agent => "agent",
             ClientKind::Cli => "cli",
+            ClientKind::Plugin => "plugin",
+            ClientKind::Runtime => "runtime",
             ClientKind::Other(other) => other,
         }
     }
@@ -39,6 +44,8 @@ impl From<String> for ClientKind {
             "adapter" => ClientKind::Adapter,
             "agent" => ClientKind::Agent,
             "cli" => ClientKind::Cli,
+            "plugin" => ClientKind::Plugin,
+            "runtime" => ClientKind::Runtime,
             _ => ClientKind::Other(kind),
         }
     }

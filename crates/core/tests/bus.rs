@@ -238,7 +238,7 @@ async fn problem(client: &Client, kind: &str) -> Problem {
 /// The first event of this kind, past or future: for what is logged after
 /// the reply a test sees (a disconnect).
 async fn first_event(daemon: &Daemon, kind: &str) -> Event {
-    let (client, mut inbox) = daemon.client("waiter", ClientKind::Agent, vec![]).await;
+    let (client, mut inbox) = daemon.client("waiter", ClientKind::Adapter, vec![]).await;
     let params = json!({"filter": {"kind_prefix": kind}, "since_id": 0});
     let _: SubscribeResult = untyped(&client, Subscribe::NAME, &params)
         .await
@@ -250,7 +250,7 @@ async fn first_event(daemon: &Daemon, kind: &str) -> Event {
 async fn emit_query_get() {
     timed(async {
         let daemon = Daemon::start().await;
-        let (client, _incoming) = daemon.client("tester", ClientKind::Agent, vec![]).await;
+        let (client, _incoming) = daemon.client("tester", ClientKind::Adapter, vec![]).await;
 
         let a = emit(&client, "note.a", "first").await;
         let payload = json!({"big": "x".repeat(2000)});
@@ -282,10 +282,10 @@ async fn emit_query_get() {
         assert_eq!(rpc_code(client.request(Emit::NAME, json!({"summary": "no kind"})).await), codes::INVALID_PARAMS);
 
         let status: StatusResult = untyped(&client, Status::NAME, &Value::Null).await.unwrap();
-        // core.started, client.connected, and the four emitted above.
-        assert_eq!(status.event_count, 6);
+        // core.started, manifest.loaded, client.connected, and the four emitted above.
+        assert_eq!(status.event_count, 7);
         assert_eq!(status.clients.len(), 1);
-        assert_eq!((status.clients[0].name.as_str(), status.clients[0].kind.as_str()), ("tester", "agent"));
+        assert_eq!((status.clients[0].name.as_str(), status.clients[0].kind.as_str()), ("tester", "adapter"));
     })
     .await
 }
@@ -294,7 +294,7 @@ async fn emit_query_get() {
 async fn subscribe_replays_tail_then_follows_live_with_filter() {
     timed(async {
         let daemon = Daemon::start().await;
-        let (emitter, _e) = daemon.client("emitter", ClientKind::Agent, vec![]).await;
+        let (emitter, _e) = daemon.client("emitter", ClientKind::Adapter, vec![]).await;
         for (kind, summary) in [
             ("a.1", "one"),
             ("b.1", "skip"),
@@ -304,7 +304,7 @@ async fn subscribe_replays_tail_then_follows_live_with_filter() {
             emit(&emitter, kind, summary).await;
         }
 
-        let (sub, mut events) = daemon.client("sub", ClientKind::Agent, vec![]).await;
+        let (sub, mut events) = daemon.client("sub", ClientKind::Adapter, vec![]).await;
         let result: SubscribeResult = untyped(
             &sub,
             Subscribe::NAME,
@@ -322,7 +322,7 @@ async fn subscribe_replays_tail_then_follows_live_with_filter() {
         assert_eq!((event.id, event.summary.as_str()), (live.id, "four"));
 
         // since_id replays everything after that id, then continues live.
-        let (sub2, mut events2) = daemon.client("sub2", ClientKind::Agent, vec![]).await;
+        let (sub2, mut events2) = daemon.client("sub2", ClientKind::Adapter, vec![]).await;
         let result: SubscribeResult = untyped(
             &sub2,
             Subscribe::NAME,
@@ -350,7 +350,7 @@ async fn routed_call_forwards_meta_and_logs_one_trace() {
         let (other, _other_rx) = Client::connect(daemon.socket()).await.unwrap();
         let hello = json!({"name": "otherwm", "kind": "adapter", "capabilities": [{"name": "window"}]});
         assert_eq!(rpc_code(other.request(Hello::NAME, hello).await), codes::CAPABILITY_TAKEN);
-        let (caller, _c) = daemon.client("caller", ClientKind::Agent, vec![]).await;
+        let (caller, _c) = daemon.client("caller", ClientKind::Adapter, vec![]).await;
         let rejected = problem(&caller, "capability.rejected").await;
         assert!(rejected.summary.starts_with("hello from anon#2 (otherwm) claimed capability window, held by fakewm#1"), "{}", rejected.summary);
 
@@ -393,7 +393,7 @@ async fn routed_call_forwards_meta_and_logs_one_trace() {
         assert_eq!(got.payload, Some(json!({"windows": ["a", "b"]})));
 
         // The caller's own trace context is kept on the rpc.call event.
-        let root = emit(&caller, "task.start", "root").await;
+        let root = emit(&caller, "work.start", "root").await;
         // `close` is not in the provider's method list.
         let meta = json!({"_meta": {"trace_id": root.trace_id, "parent_id": root.id}});
         assert_eq!(rpc_code(caller.request("window.close", meta).await), codes::METHOD_NOT_FOUND);
@@ -409,7 +409,7 @@ async fn provider_error_and_caller_trace_context_are_relayed() {
         let (provider, mut requests) = daemon
             .client("fakewm", ClientKind::Adapter, vec![cap("window", &[])])
             .await;
-        let (caller, _c) = daemon.client("caller", ClientKind::Agent, vec![]).await;
+        let (caller, _c) = daemon.client("caller", ClientKind::Adapter, vec![]).await;
         tokio::spawn(async move {
             while let Some(message) = requests.recv().await {
                 if let Incoming::Request { id, .. } = message {
@@ -420,7 +420,7 @@ async fn provider_error_and_caller_trace_context_are_relayed() {
             }
         });
 
-        let root = emit(&caller, "task.start", "root").await;
+        let root = emit(&caller, "work.start", "root").await;
         let meta = json!({"_meta": {"trace_id": root.trace_id, "parent_id": root.id}});
         match caller.request("window.focus", meta).await {
             Err(Error::Rpc(e)) => assert_eq!((e.code, e.message.as_str()), (-1, "no such window")),
@@ -429,7 +429,7 @@ async fn provider_error_and_caller_trace_context_are_relayed() {
         let events = query(&caller, json!({"filter": {"trace_id": root.trace_id}})).await;
         assert_eq!(
             events.iter().map(|e| e.kind.as_str()).collect::<Vec<_>>(),
-            ["task.start", "rpc.call", "rpc.result"]
+            ["work.start", "rpc.call", "rpc.result"]
         );
         assert_eq!(events[1].parent_id, Some(root.id));
         assert!(
@@ -483,7 +483,7 @@ async fn provider_error_and_caller_trace_context_are_relayed() {
             .collect();
         assert_eq!(
             tree,
-            [(0, "task.start"), (1, "rpc.call"), (2, "rpc.result")]
+            [(0, "work.start"), (1, "rpc.call"), (2, "rpc.result")]
         );
         let text = caller
             .call::<debug::Trace>(&TraceParams {
@@ -506,7 +506,7 @@ async fn provider_error_and_caller_trace_context_are_relayed() {
 async fn no_provider_and_unknown_method() {
     timed(async {
         let daemon = Daemon::start().await;
-        let (client, _incoming) = daemon.client("caller", ClientKind::Agent, vec![]).await;
+        let (client, _incoming) = daemon.client("caller", ClientKind::Adapter, vec![]).await;
         assert_eq!(
             rpc_code(client.request("window.list", Value::Null).await),
             codes::NO_PROVIDER
@@ -544,7 +544,7 @@ async fn provider_disconnect_fails_pending_call() {
         let (provider, mut requests) = daemon
             .client("fakewm", ClientKind::Adapter, vec![cap("window", &[])])
             .await;
-        let (caller, _c) = daemon.client("caller", ClientKind::Agent, vec![]).await;
+        let (caller, _c) = daemon.client("caller", ClientKind::Adapter, vec![]).await;
 
         let pending = tokio::spawn({
             let caller = caller.clone();
@@ -615,7 +615,7 @@ async fn shutdown_closes_connections_then_logs_core_stopped() {
         let (_provider, mut requests) = daemon
             .client("fakewm", ClientKind::Adapter, vec![cap("window", &[])])
             .await;
-        let (caller, _c) = daemon.client("caller", ClientKind::Agent, vec![]).await;
+        let (caller, _c) = daemon.client("caller", ClientKind::Adapter, vec![]).await;
         let pending = tokio::spawn({
             let caller = caller.clone();
             async move { caller.request("window.list", Value::Null).await }
@@ -654,7 +654,7 @@ async fn shutdown_closes_connections_then_logs_core_stopped() {
         disconnects.sort_unstable();
         assert_eq!(
             disconnects,
-            ["adapter: daemon shutdown", "agent: daemon shutdown"]
+            ["adapter: daemon shutdown", "adapter: daemon shutdown"]
         );
         assert_eq!(
             kinds.iter().filter(|k| **k == "rpc.result").count(),
@@ -797,7 +797,7 @@ async fn lagging_subscriber_catches_up_without_gaps() {
         assert_eq!(raw.read().await, Some(reply));
 
         // Not reading from `raw` while these are emitted.
-        let (emitter, _e) = daemon.client("emitter", ClientKind::Agent, vec![]).await;
+        let (emitter, _e) = daemon.client("emitter", ClientKind::Adapter, vec![]).await;
         for i in 0..N {
             emit(&emitter, "lag.tick", &i.to_string()).await;
             emit(&emitter, "noise", "x").await;
@@ -870,7 +870,7 @@ async fn oversize_line_closes_the_connection() {
         let _ = raw.stream.write_all(line.as_bytes()).await;
         assert_eq!(raw.read().await, None, "expected the connection to be closed without a reply");
 
-        let (client, _incoming) = daemon.client("after", ClientKind::Agent, vec![]).await;
+        let (client, _incoming) = daemon.client("after", ClientKind::Adapter, vec![]).await;
         assert!(query(&client, json!({"filter": {"kind_prefix": "k"}})).await.is_empty());
         first_event(&daemon, "client.disconnected").await;
         let dropped = problem(&client, "client.dropped").await;
@@ -890,13 +890,13 @@ async fn replay_and_subscriptions_are_capped() {
     const N: usize = 1100;
     timed(async {
         let daemon = Daemon::start().await;
-        let (emitter, _e) = daemon.client("emitter", ClientKind::Agent, vec![]).await;
+        let (emitter, _e) = daemon.client("emitter", ClientKind::Adapter, vec![]).await;
         for i in 0..N {
             emit(&emitter, "cap.tick", &i.to_string()).await;
         }
 
         // `tail` is clamped to 1000 events.
-        let (tail, mut tail_events) = daemon.client("tail", ClientKind::Agent, vec![]).await;
+        let (tail, mut tail_events) = daemon.client("tail", ClientKind::Adapter, vec![]).await;
         let params = json!({"filter": {"kind_prefix": "cap."}, "tail": 1_000_000});
         let result: SubscribeResult = untyped(&tail, Subscribe::NAME, &params).await.unwrap();
         assert_eq!(result.replayed, 1000);
@@ -906,7 +906,7 @@ async fn replay_and_subscriptions_are_capped() {
         );
 
         // `since_id` replays everything, but one page (500) at a time.
-        let (since, mut since_events) = daemon.client("since", ClientKind::Agent, vec![]).await;
+        let (since, mut since_events) = daemon.client("since", ClientKind::Adapter, vec![]).await;
         let params = json!({"filter": {"kind_prefix": "cap."}, "since_id": 0});
         let result: SubscribeResult = untyped(&since, Subscribe::NAME, &params).await.unwrap();
         assert_eq!(result.replayed, 500);
@@ -917,7 +917,7 @@ async fn replay_and_subscriptions_are_capped() {
         assert_eq!(next_event(&mut since_events).await.summary, "live");
 
         // A connection holds at most 16 subscriptions.
-        let (greedy, _g) = daemon.client("greedy", ClientKind::Agent, vec![]).await;
+        let (greedy, _g) = daemon.client("greedy", ClientKind::Adapter, vec![]).await;
         for _ in 0..16 {
             let _: SubscribeResult = untyped(&greedy, Subscribe::NAME, &json!({})).await.unwrap();
         }
@@ -939,7 +939,7 @@ async fn replay_and_subscriptions_are_capped() {
 async fn names_and_kinds_are_validated() {
     timed(async {
         let daemon = Daemon::start().await;
-        let (client, _incoming) = daemon.client("caller", ClientKind::Agent, vec![]).await;
+        let (client, _incoming) = daemon.client("caller", ClientKind::Adapter, vec![]).await;
         for kind in ["", "two words", "esc\u{1b}[2J"] {
             let result = client.request(Emit::NAME, json!({"kind": kind})).await;
             assert_eq!(rpc_code(result), codes::INVALID_PARAMS, "{kind:?}");
@@ -987,8 +987,19 @@ async fn second_daemon_is_refused_and_stale_socket_replaced() {
             & 0o777;
         assert_eq!(mode, 0o600);
 
+        // A home whose socket path is over the OS limit fails at once and
+        // says so, whatever the temp directory's length.
+        let long = home.join("x".repeat(casca_core::MAX_SOCKET_PATH_BYTES));
+        let error = Core::bind(&long).await.unwrap_err().to_string();
+        assert!(
+            error.contains("over the OS limit") && error.contains(&*long.to_string_lossy()),
+            "{error}"
+        );
+        assert!(!long.exists(), "nothing is created for a refused home");
+
         // `run` creates a missing home with 0700 and removes the socket on exit.
-        let fresh = home.join("nested/home");
+        // A short name: the temp directory may be long already.
+        let fresh = home.join("h");
         let (stop, stopped) = oneshot::channel::<()>();
         let task = tokio::spawn({
             let fresh = fresh.clone();
@@ -1005,6 +1016,7 @@ async fn second_daemon_is_refused_and_stale_socket_replaced() {
             }
         });
         while Client::connect(fresh.join(SOCKET_FILE)).await.is_err() {
+            assert!(!task.is_finished(), "the daemon ended before accepting");
             tokio::task::yield_now().await;
         }
         assert_eq!(
@@ -1137,7 +1149,7 @@ async fn crash_file_and_unclean_end_are_reported_at_the_next_start() {
 async fn debug_results_respect_their_caps() {
     timed(async {
         let daemon = Daemon::start().await;
-        let (client, _incoming) = daemon.client("agent", ClientKind::Agent, vec![]).await;
+        let (client, _incoming) = daemon.client("agent", ClientKind::Adapter, vec![]).await;
 
         // 25 distinct problems: 20 returned, newest first, and `more`.
         for i in 0..25 {
@@ -1228,7 +1240,7 @@ async fn names_from_peers_are_refused_at_the_edge() {
         let (provider, _requests) = daemon
             .client("wm", ClientKind::Adapter, vec![cap("window", &[])])
             .await;
-        let (caller, _c) = daemon.client("caller", ClientKind::Agent, vec![]).await;
+        let (caller, _c) = daemon.client("caller", ClientKind::Adapter, vec![]).await;
         let forged = "x\n2026-12-30 10:00:00     1 storage.error       aaaaaaaaaaaa     1 fake";
         for trace in [forged.to_string(), "t".repeat(400_000)] {
             let params = json!({"_meta": {"trace_id": trace}});
@@ -1324,7 +1336,7 @@ async fn malformed_lines_orphaned_results_and_shutdown_are_recorded() {
         );
 
         drop(raw);
-        let (leaver, _l) = daemon.client("leaver", ClientKind::Agent, vec![]).await;
+        let (leaver, _l) = daemon.client("leaver", ClientKind::Adapter, vec![]).await;
         let id = {
             let pending = leaver.request("window.list", json!({}));
             tokio::pin!(pending);
@@ -1353,7 +1365,7 @@ async fn malformed_lines_orphaned_results_and_shutdown_are_recorded() {
         );
         assert_eq!(trace.rollup.unwrap().status, TraceStatus::Failed);
 
-        let (caller, _c) = daemon.client("caller", ClientKind::Agent, vec![]).await;
+        let (caller, _c) = daemon.client("caller", ClientKind::Adapter, vec![]).await;
         let pending = caller.request("window.list", json!({}));
         tokio::pin!(pending);
         tokio::select! {
@@ -1376,4 +1388,347 @@ async fn malformed_lines_orphaned_results_and_shutdown_are_recorded() {
         drop(provider);
     })
     .await
+}
+
+// ---- Plugins: node trees, mounts and node-addressed calls (docs/plugins.md).
+
+mod plugins {
+    use super::*;
+    use casca_plugin::{
+        Answer, Changes, Gui, Interface, Name as Local, Node, Plugin, Runner, Terminal,
+    };
+    use casca_proto::methods::gui::{self, Target};
+    use casca_proto::methods::node::{
+        self as nodes, Changed, PublishParams, TreeParams, TreeResult,
+    };
+    use casca_proto::methods::terminal::{self, OutputParams, OutputResult, SendTextParams};
+    use casca_proto::{MAX_NODES, NodeId};
+    use std::sync::{Arc, Mutex};
+    use tokio::sync::Notify;
+
+    /// A fake app: a window with two terminals; `t1` lacks `search` and is
+    /// a mount point for whatever runs on `tty:fake1`. `open` adds a terminal.
+    #[derive(Default)]
+    struct App {
+        sent: Mutex<Vec<String>>,
+        extra: Mutex<Vec<&'static str>>,
+        changes: Mutex<Option<Changes>>,
+    }
+
+    impl App {
+        fn sent(&self) -> Vec<String> {
+            self.sent.lock().expect("lock").clone()
+        }
+    }
+
+    impl Plugin for App {
+        fn tree(&self) -> Vec<Node> {
+            let terminal = |id: &'static str, label| {
+                Node::new(id.into(), "terminal".into(), label).with(Interface::of::<gui::V1>())
+            };
+            let only_open = ["send_text", "send_keys", "commands", "output", "search"];
+            let mut window = Node::new("w1".into(), "window".into(), "~ \u{2014} zsh")
+                .with(Interface::of::<gui::V1>().without(&["invoke"]))
+                .with(Interface::of::<terminal::V1>().without(&only_open))
+                .child(
+                    terminal("t1", "zsh")
+                        .with(Interface::of::<terminal::V1>().without(&["search"]))
+                        .mount("tty:fake1"),
+                )
+                .child(terminal("t2", "vim").with(Interface::of::<terminal::V1>()));
+            for &id in self.extra.lock().expect("lock").iter() {
+                window = window.child(terminal(id, "new"));
+            }
+            vec![window]
+        }
+        fn gui(&self) -> Option<&dyn Gui> {
+            Some(self)
+        }
+        fn terminal(&self) -> Option<&dyn Terminal> {
+            Some(self)
+        }
+    }
+
+    impl Gui for App {
+        fn focus<'a>(&'a self, node: &'a Local) -> Answer<'a, ()> {
+            Box::pin(async move {
+                self.sent
+                    .lock()
+                    .expect("lock")
+                    .push(format!("focus {node}"));
+                Ok(())
+            })
+        }
+    }
+
+    impl Terminal for App {
+        fn open<'a>(&'a self, _node: &'a Local, _p: &'a terminal::OpenParams) -> Answer<'a, Local> {
+            Box::pin(async move {
+                self.extra.lock().expect("lock").push("t3");
+                if let Some(changes) = &*self.changes.lock().expect("lock") {
+                    changes.notify();
+                }
+                Ok("t3".into())
+            })
+        }
+        fn send_text<'a>(&'a self, node: &'a Local, text: &'a str) -> Answer<'a, ()> {
+            Box::pin(async move {
+                self.sent
+                    .lock()
+                    .expect("lock")
+                    .push(format!("{node} {text}"));
+                Ok(())
+            })
+        }
+        fn output<'a>(
+            &'a self,
+            _node: &'a Local,
+            _p: &'a OutputParams,
+        ) -> Answer<'a, OutputResult> {
+            Box::pin(async move {
+                Ok(OutputResult {
+                    text: "x".repeat(100_000),
+                    total_bytes: 100_000,
+                    truncated: false,
+                })
+            })
+        }
+    }
+
+    /// A fake multiplexer whose pane attaches under the app's `t1`. Its
+    /// `send_text` never answers, to leave a call pending.
+    #[derive(Default)]
+    struct Mux {
+        received: Notify,
+    }
+
+    impl Plugin for Mux {
+        fn tree(&self) -> Vec<Node> {
+            vec![
+                Node::new("p1".into(), "pane".into(), "htop")
+                    .with(Interface::of::<terminal::V1>())
+                    .attach("tty:fake1"),
+            ]
+        }
+        fn terminal(&self) -> Option<&dyn Terminal> {
+            Some(self)
+        }
+    }
+
+    impl Terminal for Mux {
+        fn send_text<'a>(&'a self, _node: &'a Local, _text: &'a str) -> Answer<'a, ()> {
+            Box::pin(async move {
+                self.received.notify_one();
+                std::future::pending().await
+            })
+        }
+    }
+
+    fn id(s: &str) -> NodeId {
+        serde_json::from_value(json!(s)).expect("node id")
+    }
+
+    /// Start a plugin and wait until its first publication is logged.
+    async fn start<P: Plugin>(
+        daemon: &Daemon,
+        name: &'static str,
+        plugin: Arc<P>,
+    ) -> (JoinHandle<()>, Changes) {
+        let (watcher, mut inbox) = daemon.client("watcher", ClientKind::Adapter, vec![]).await;
+        let params = json!({"filter": {"kind_prefix": "node.changed"}});
+        let _: SubscribeResult = untyped(&watcher, Subscribe::NAME, &params)
+            .await
+            .expect("subscribe");
+        let runner = Runner::new(plugin);
+        let changes = runner.changes();
+        let socket = daemon.socket();
+        let task = tokio::spawn(async move {
+            runner
+                .run(&socket, name.into(), "1")
+                .await
+                .expect("plugin runs");
+        });
+        let published = next_event(&mut inbox).await;
+        assert!(published.summary.starts_with(name), "{}", published.summary);
+        (task, changes)
+    }
+
+    async fn tree(client: &Client, root: Option<&str>) -> TreeResult {
+        let params = TreeParams {
+            root: root.map(id),
+            depth: None,
+            format: Format::Json,
+        };
+        data(
+            client
+                .call::<nodes::Tree>(&params)
+                .await
+                .expect("node.tree"),
+        )
+    }
+
+    fn ids(tree: &TreeResult) -> Vec<String> {
+        tree.nodes
+            .iter()
+            .map(|n| format!("{}{}", " ".repeat(n.depth), n.id))
+            .collect()
+    }
+
+    /// The merged tree crosses the mount; a call goes to the plugin that
+    /// owns the node; undeclared methods, unknown nodes and bad ids are
+    /// refused by the core; the kit caps output; a new node is announced.
+    #[tokio::test]
+    async fn trees_merge_across_mounts_and_calls_route_by_node() {
+        timed(async {
+            let daemon = Daemon::start().await;
+            let app = Arc::new(App::default());
+            let (_app_task, changes) = start(&daemon, "app", app.clone()).await;
+            *app.changes.lock().expect("lock") = Some(changes);
+            let (_mux_task, _) = start(&daemon, "mux", Arc::new(Mux::default())).await;
+            let (caller, mut watch) = daemon.client("agent", ClientKind::Adapter, vec![]).await;
+
+            let merged = tree(&caller, None).await;
+            assert_eq!(ids(&merged), ["app/w1", " app/t1", "  mux/p1", " app/t2"]);
+            let text = caller.call::<nodes::Tree>(&TreeParams { format: Format::Text, ..TreeParams::default() }).await.unwrap();
+            assert!(text.to_string().contains("  app/t1 terminal \"zsh\" [gui@1 terminal@1] mount tty:fake1\n    mux/p1 pane \"htop\" [terminal@1]"), "{text}");
+            assert_eq!(ids(&tree(&caller, Some("app/t1")).await), ["app/t1", " mux/p1"]);
+
+            let send = |node: &str, text: &str| SendTextParams { node: id(node), text: text.into() };
+            caller.call::<terminal::SendText>(&send("app/t1", "ls")).await.unwrap();
+            caller.call::<gui::Focus>(&Target { node: id("app/w1") }).await.unwrap();
+            assert_eq!(app.sent(), ["t1 ls", "focus w1"]);
+
+            // Refused by the core from the declarations: nothing reaches the app.
+            let search = json!({"node": "app/t1", "text": "x"});
+            assert_eq!(rpc_code(caller.request(terminal::Search::NAME, search).await), codes::METHOD_NOT_FOUND);
+            let invoke = json!({"node": "app/w1", "action": "x"});
+            assert_eq!(rpc_code(caller.request(gui::Invoke::NAME, invoke).await), codes::METHOD_NOT_FOUND);
+            for (node, code) in [("app/nope", codes::NO_NODE), ("ghost/t1", codes::NO_NODE), ("no-slash", codes::INVALID_PARAMS)] {
+                let got = caller.request(terminal::SendText::NAME, json!({"node": node, "text": "x"})).await;
+                assert_eq!(rpc_code(got), code, "{node}");
+            }
+            assert_eq!(app.sent().len(), 2);
+
+            let output = OutputParams { node: id("app/t2"), command: None, start: 0, max_bytes: Some(10) };
+            let out = caller.call::<terminal::Output>(&output).await.unwrap();
+            assert_eq!((out.text.len(), out.truncated), (10, true));
+
+            // A routed node call is a traced call like any other, with its effect.
+            let calls = query(&caller, json!({"filter": {"kind_prefix": "rpc.call"}})).await;
+            assert!(calls.iter().any(|e| e.summary == "terminal.send_text -> app (act)"), "{calls:?}");
+
+            let subscribe = json!({"filter": {"kind_prefix": "node.changed"}});
+            let _: SubscribeResult = untyped(&caller, Subscribe::NAME, &subscribe).await.unwrap();
+            let open = terminal::OpenParams { node: id("app/w1"), place: terminal::Place::Tab, directory: None, command: None };
+            assert_eq!(caller.call::<terminal::Open>(&open).await.unwrap().node, id("app/t3"));
+            let event = next_event(&mut watch).await;
+            let got: GetResult = untyped(&caller, Get::NAME, &json!({"id": event.id})).await.unwrap();
+            let changed: Changed = serde_json::from_value(got.payload.unwrap()).unwrap();
+            assert_eq!(changed.added, [Local::from("t3")]);
+            assert!(ids(&tree(&caller, None).await).contains(&" app/t3".to_string()));
+        })
+        .await
+    }
+
+    /// When a plugin goes, its nodes go with it and its pending calls fail,
+    /// as a problem with the call's trace; its ids then answer `NO_NODE`.
+    #[tokio::test]
+    async fn plugin_disconnect_removes_its_subtree_and_fails_pending_calls() {
+        timed(async {
+            let daemon = Daemon::start().await;
+            let (_app_task, _) = start(&daemon, "app", Arc::new(App::default())).await;
+            let mux = Arc::new(Mux::default());
+            let (mux_task, _) = start(&daemon, "mux", mux.clone()).await;
+            let (caller, _c) = daemon.client("agent", ClientKind::Adapter, vec![]).await;
+            let pending = tokio::spawn({
+                let caller = caller.clone();
+                async move {
+                    caller
+                        .request(
+                            terminal::SendText::NAME,
+                            json!({"node": "mux/p1", "text": "q"}),
+                        )
+                        .await
+                }
+            });
+            mux.received.notified().await;
+            mux_task.abort();
+            assert_eq!(rpc_code(pending.await.unwrap()), codes::PROVIDER_GONE);
+            // Logged before the pending call was failed, so it is there now.
+            let changes = query(&caller, json!({"filter": {"kind_prefix": "node.changed"}})).await;
+            assert!(
+                changes
+                    .iter()
+                    .any(|e| e.summary == "mux: 0 added, 1 removed, 0 changed"),
+                "{changes:?}"
+            );
+            assert_eq!(
+                ids(&tree(&caller, None).await),
+                ["app/w1", " app/t1", " app/t2"]
+            );
+            let lost = problem(&caller, "provider.lost").await;
+            assert!(
+                lost.summary.contains("terminal.send_text"),
+                "{}",
+                lost.summary
+            );
+            let again = caller
+                .request(
+                    terminal::SendText::NAME,
+                    json!({"node": "mux/p1", "text": "q"}),
+                )
+                .await;
+            assert_eq!(rpc_code(again), codes::NO_NODE);
+        })
+        .await
+    }
+
+    /// Publications over the caps are refused, a plugin id has one
+    /// publisher, and `node.tree` is cut by count and bytes.
+    #[tokio::test]
+    async fn node_caps_are_enforced() {
+        timed(async {
+            let daemon = Daemon::start().await;
+            let (big, _b) = daemon.client("big", ClientKind::Plugin, vec![]).await;
+            let node = |i: usize| {
+                Node::new(
+                    Local::new(format!("n{i}")).unwrap(),
+                    "k".into(),
+                    "l".repeat(200),
+                )
+                .with(Interface::of::<terminal::V1>())
+            };
+            let publish = |roots: Vec<Node>| PublishParams { roots };
+            let too_many = big
+                .call::<nodes::Publish>(&publish((0..=MAX_NODES).map(node).collect()))
+                .await;
+            assert!(matches!(too_many, Err(Error::Rpc(e)) if e.code == codes::INVALID_PARAMS));
+            let long = Node::new("x".into(), "k".into(), "l".repeat(201));
+            assert!(
+                big.call::<nodes::Publish>(&publish(vec![long]))
+                    .await
+                    .is_err()
+            );
+            big.call::<nodes::Publish>(&publish((0..MAX_NODES).map(node).collect()))
+                .await
+                .unwrap();
+
+            let (twin, _t) = daemon.client("big", ClientKind::Plugin, vec![]).await;
+            let taken = twin.call::<nodes::Publish>(&publish(vec![node(1)])).await;
+            assert!(matches!(taken, Err(Error::Rpc(e)) if e.code == codes::CAPABILITY_TAKEN));
+
+            let json = tree(&big, None).await;
+            assert!(json.more && json.nodes.len() < 200, "{}", json.nodes.len());
+            assert!(serde_json::to_vec(&json).unwrap().len() <= 96 * 1024);
+            let text = big
+                .call::<nodes::Tree>(&TreeParams {
+                    format: Format::Text,
+                    ..TreeParams::default()
+                })
+                .await
+                .unwrap();
+            assert_eq!(text.to_string().lines().count(), 201);
+        })
+        .await
+    }
 }

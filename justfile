@@ -71,11 +71,62 @@ problems *args: _shell
 trace id: _shell
     cargo run --locked --quiet --bin casca -- --home "${CASCA_DEV_HOME:-target/dev-home}" trace {{id}}
 
+# The node tree of the dev daemon's plugins; arguments are passed on, e.g. `just tree demo/w1`
+tree *args: _shell
+    cargo run --locked --quiet --bin casca -- --home "${CASCA_DEV_HOME:-target/dev-home}" tree {{args}}
+
+# Run the in-memory demo plugin against the dev daemon (docs/plugins.md)
+demo-plugin: _shell
+    cargo run --locked --quiet -p casca-plugin --example demo -- "${CASCA_DEV_HOME:-target/dev-home}/casca.sock"
+
+# Run the scripted example agent against the dev daemon; it needs a
+# manifest `agent.example` in $CASCA_DEV_HOME/manifests (see `dev-agent-manifest`)
+example-agent: _shell
+    cargo run --locked --quiet -p casca-plugin --example agent -- "${CASCA_DEV_HOME:-target/dev-home}/casca.sock"
+
+# Write the dev daemon's manifest for the example agent (owns `demo`); restart the daemon or `casca call manifest.reload` after
+dev-agent-manifest: _shell
+    mkdir -p "${CASCA_DEV_HOME:-target/dev-home}/manifests"
+    echo '{"name": "agent.example", "kind": "agent", "role": "scripted example agent", "owns": ["demo"]}' > "${CASCA_DEV_HOME:-target/dev-home}/manifests/agent.example.json"
+
+# The dev daemon's agents
+agents: _shell
+    cargo run --locked --quiet --bin casca -- --home "${CASCA_DEV_HOME:-target/dev-home}" agents
+
+# The dev daemon's tasks; arguments are passed on, e.g. `just tasks --all`
+tasks *args: _shell
+    cargo run --locked --quiet --bin casca -- --home "${CASCA_DEV_HOME:-target/dev-home}" tasks {{args}}
+
+# Ask an agent of the dev daemon and follow the task, e.g. `just ask agent.example question`
+ask *args: _shell
+    cargo run --locked --quiet --bin casca -- --home "${CASCA_DEV_HOME:-target/dev-home}" ask {{args}}
+
+# Answer a task's open question, e.g. `just answer 3 yes`
+answer task *words: _shell
+    cargo run --locked --quiet --bin casca -- --home "${CASCA_DEV_HOME:-target/dev-home}" answer {{task}} {{words}}
+
+# Cancel a task of the dev daemon
+cancel task: _shell
+    cargo run --locked --quiet --bin casca -- --home "${CASCA_DEV_HOME:-target/dev-home}" cancel {{task}}
+
+# Calls the dev daemon holds for approval
+approvals: _shell
+    cargo run --locked --quiet --bin casca -- --home "${CASCA_DEV_HOME:-target/dev-home}" approvals
+
+# Let a held call go on
+approve-call id: _shell
+    cargo run --locked --quiet --bin casca -- --home "${CASCA_DEV_HOME:-target/dev-home}" approve {{id}}
+
+# Fail a held call (`deny` is the dependency check)
+deny-call id: _shell
+    cargo run --locked --quiet --bin casca -- --home "${CASCA_DEV_HOME:-target/dev-home}" deny {{id}}
+
 # Check the dev daemon's home, socket and database
 doctor: _shell
     cargo run --locked --quiet --bin casca -- --home "${CASCA_DEV_HOME:-target/dev-home}" doctor
 
-# Live test of the real binary in a throwaway home directory (never ~/.casca)
-smoke: _shell
-    cargo build --locked --bin casca
-    scripts/smoke.sh target/debug/casca
+# Live test of the real binary in a throwaway home directory (never ~/.casca);
+# an argument names the home to use, e.g. `just smoke /tmp/x/home`
+smoke *home: _shell
+    cargo build --locked --bin casca --example demo --example agent
+    scripts/smoke.sh target/debug/casca target/debug/examples/demo target/debug/examples/agent {{home}}
